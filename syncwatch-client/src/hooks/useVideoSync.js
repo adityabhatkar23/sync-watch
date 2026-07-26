@@ -32,10 +32,6 @@ export const useVideoSync = () => {
       setIsHost(isHost);
     }
 
-    function onHostChanged({ hostSocketId }) {
-      setIsHost(socket.id === hostSocketId);
-    }
-
     function onSyncVideo({ type, currentTime }) {
       const video = videoRef.current;
 
@@ -91,7 +87,6 @@ export const useVideoSync = () => {
     }
 
     socket.on("host-info", onHostInfo);
-    socket.on("host-changed", onHostChanged);
     socket.on("sync-video", onSyncVideo);
     socket.on("room-joined", onRoomJoined);
     socket.on("room-created", onRoomCreated);
@@ -99,7 +94,6 @@ export const useVideoSync = () => {
 
     return () => {
       socket.off("host-info", onHostInfo);
-      socket.off("host-changed", onHostChanged);
       socket.off("sync-video", onSyncVideo);
       socket.off("room-joined", onRoomJoined);
       socket.off("room-created", onRoomCreated);

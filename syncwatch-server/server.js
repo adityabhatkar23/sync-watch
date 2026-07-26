@@ -301,14 +301,14 @@ function handleLeave(socket, roomId, userId, username) {
     return;
   }
 
-  if (room.hostUserId === userId) {
-    const [newSocketId, newHostUserId] = remaining[0];
+  if (room.hostUserId === userId && !remaining.some(([, id]) => id === userId)) {
+    const newHostUserId = remaining[0][1];
   
     room.hostUserId = newHostUserId;
   
-    io.to(roomId).emit("host-changed", {
-      hostSocketId: newSocketId,
-    });
+    for (const [socketId, memberUserId] of remaining) {
+      io.to(socketId).emit("host-info", { isHost: memberUserId === newHostUserId });
+    }
   
     console.log(
       `[host-changed] room ${roomId} → new host ${newHostUserId}`
