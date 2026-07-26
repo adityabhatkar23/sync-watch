@@ -48,9 +48,13 @@ function requireAuth(req, res, next) {
 }
 
 app.post("/auth/register", async (req, res) => {
-  const { email, username, password } = req.body;
+  const { email, username, password } = req.body || {};
 
-  if (!email || !username || !password) {
+  if (
+    typeof email !== "string" || !email.trim() ||
+    typeof username !== "string" || !username.trim() ||
+    typeof password !== "string" || !password.trim()
+  ) {
     return res.status(400).json({ message: "All fields are required" });
   }
   if (password.length < 6) {
@@ -60,7 +64,7 @@ app.post("/auth/register", async (req, res) => {
   try {
     const existing = await pool.query(
       "SELECT id FROM users WHERE LOWER(email) = LOWER($1)",
-      [email]
+      [email.trim()]
     );
     if (existing.rows.length > 0) {
       return res.status(409).json({ message: "Email already in use" });
@@ -71,7 +75,7 @@ app.post("/auth/register", async (req, res) => {
       `INSERT INTO users (email, username, password_hash)
        VALUES ($1, $2, $3)
        RETURNING id, email, username`,
-      [email.toLowerCase(), username, password_hash]
+      [email.trim().toLowerCase(), username.trim(), password_hash]
     );
 
     const user = result.rows[0];
@@ -90,16 +94,19 @@ app.post("/auth/register", async (req, res) => {
 });
 
 app.post("/auth/login", async (req, res) => {
-  const { email, password } = req.body;
+  const { email, password } = req.body || {};
 
-  if (!email || !password) {
+  if (
+    typeof email !== "string" || !email.trim() ||
+    typeof password !== "string" || !password.trim()
+  ) {
     return res.status(400).json({ message: "Email and password are required" });
   }
 
   try {
     const result = await pool.query(
       "SELECT id, email, username, password_hash FROM users WHERE LOWER(email) = LOWER($1)",
-      [email]
+      [email.trim()]
     );
     const user = result.rows[0];
 
