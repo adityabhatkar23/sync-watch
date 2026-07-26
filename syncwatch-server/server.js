@@ -180,6 +180,10 @@ function generateRoomCode(length = 6) {
 
 const rooms = {};
 
+function isValidRoomId(roomId) {
+  return typeof roomId === "string" && /^[A-HJ-NP-Z2-9]{6}$/.test(roomId);
+}
+
 io.on("connection", (socket) => {
   const { id: userId, username } = socket.user;
   console.log(`[connect] ${username} (${userId}) — socket ${socket.id}`);
@@ -211,7 +215,13 @@ io.on("connection", (socket) => {
     });
   });
 
-  socket.on("join-room", ({ roomId }) => {
+  socket.on("join-room", (payload) => {
+    const { roomId } = payload || {};
+    if (!isValidRoomId(roomId)) {
+      socket.emit("room-error", { message: "Invalid room code" });
+      return;
+    }
+
     if (!rooms[roomId]) {
       socket.emit("room-error", { message: "Room does not exist" });
       return;
@@ -231,7 +241,15 @@ io.on("connection", (socket) => {
     console.log(`[join-room] ${username} joined room ${roomId}`);
   });
 
-  socket.on("video-event", ({ roomId, type, currentTime }) => {
+  socket.on("video-event", (payload) => {
+    const { roomId, type, currentTime } = payload || {};
+    if (
+      !isValidRoomId(roomId) ||
+      !["play", "pause", "seek"].includes(type) ||
+      !Number.isFinite(currentTime) ||
+      currentTime < 0
+    ) return;
+
     const room = rooms[roomId];
     if (!room) return;
     if (room.users[socket.id] !== room.hostUserId) return;
@@ -244,7 +262,10 @@ io.on("connection", (socket) => {
     socket.to(roomId).emit("sync-video", { type, currentTime });
   });
 
-  socket.on("leave-room", ({ roomId }) => {
+  socket.on("leave-room", (payload) => {
+    const { roomId } = payload || {};
+    if (!isValidRoomId(roomId)) return;
+
     handleLeave(socket, roomId, userId, username);
   });
 
