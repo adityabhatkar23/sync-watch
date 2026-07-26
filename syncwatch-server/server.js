@@ -143,12 +143,12 @@ const io = new Server(server, {
 });
 
 io.use((socket, next) => {
-  const cookieHeader = socket.handshake.headers.cookie || "";
-  const token = parseCookie(cookieHeader, "token");
-
-  if (!token) return next(new Error("Not authenticated"));
-
   try {
+    const cookieHeader = socket.handshake.headers.cookie || "";
+    const token = parseCookie(cookieHeader, "token");
+
+    if (!token) return next(new Error("Not authenticated"));
+
     socket.user = jwt.verify(token, JWT_SECRET);
     next();
   } catch {
