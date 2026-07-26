@@ -190,12 +190,14 @@ io.on("connection", (socket) => {
 
   socket.on("create-room", () => {
     console.log("CREATE ROOM EVENT RECEIVED");
+    handleLeave(socket, socket.data.roomId, userId, username);
   
     const roomId = generateRoomCode();
   
     console.log("GENERATED ROOM:", roomId);
   
     socket.join(roomId);
+    socket.data.roomId = roomId;
   
     rooms[roomId] = {
       hostUserId: userId,
@@ -227,7 +229,11 @@ io.on("connection", (socket) => {
       return;
     }
 
+    if (socket.data.roomId !== roomId) {
+      handleLeave(socket, socket.data.roomId, userId, username);
+    }
     socket.join(roomId);
+    socket.data.roomId = roomId;
     rooms[roomId].users[socket.id] = userId;
 
     const isHost = rooms[roomId].hostUserId === userId;
@@ -292,6 +298,7 @@ function handleLeave(socket, roomId, userId, username) {
 
   delete room.users[socket.id];
   socket.leave(roomId);
+  if (socket.data.roomId === roomId) delete socket.data.roomId;
 
   const remaining = Object.entries(room.users);
 
