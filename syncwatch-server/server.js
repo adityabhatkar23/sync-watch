@@ -234,7 +234,9 @@ io.on("connection", (socket) => {
     if (room.users[socket.id] !== room.hostUserId) return;
 
     room.state.currentTime = currentTime;
-    room.state.isPlaying = type === "play";
+    if (type === "play" || type === "pause") {
+      room.state.isPlaying = type === "play";
+    }
     socket.to(roomId).emit("sync-video", { type, currentTime });
   });
 
