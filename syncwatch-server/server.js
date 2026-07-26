@@ -201,6 +201,7 @@ io.on("connection", (socket) => {
       state: {
         currentTime: 0,
         isPlaying: false,
+        updatedAt: Date.now(),
       },
     };
   
@@ -222,7 +223,9 @@ io.on("connection", (socket) => {
     const isHost = rooms[roomId].hostUserId === userId;
     socket.emit("host-info", { isHost });
 
-    const { currentTime, isPlaying } = rooms[roomId].state;
+    const { isPlaying, updatedAt } = rooms[roomId].state;
+    const currentTime = rooms[roomId].state.currentTime +
+      (isPlaying ? (Date.now() - updatedAt) / 1000 : 0);
     socket.emit("sync-video", { type: isPlaying ? "play" : "pause", currentTime });
     socket.emit("room-created", { roomId }); 
     console.log(`[join-room] ${username} joined room ${roomId}`);
@@ -234,6 +237,7 @@ io.on("connection", (socket) => {
     if (room.users[socket.id] !== room.hostUserId) return;
 
     room.state.currentTime = currentTime;
+    room.state.updatedAt = Date.now();
     if (type === "play" || type === "pause") {
       room.state.isPlaying = type === "play";
     }
