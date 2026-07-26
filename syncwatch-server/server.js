@@ -204,6 +204,7 @@ io.on("connection", (socket) => {
       },
     };
   
+    socket.emit("host-info", { isHost: true });
     socket.emit("room-created", {
       roomId,
     });
