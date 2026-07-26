@@ -288,7 +288,7 @@ io.on("connection", (socket) => {
 
 function handleLeave(socket, roomId, userId, username) {
   const room = rooms[roomId];
-  if (!room) return;
+  if (!room || room.users[socket.id] !== userId) return;
 
   delete room.users[socket.id];
   socket.leave(roomId);
