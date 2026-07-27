@@ -5,7 +5,7 @@ export const useVideoSync = () => {
   const socketRef = useRef(null);
   const videoRef = useRef(null);
 
-  const syncingRef = useRef(false);
+  const syncingRef = useRef({});
   const pendingSyncRef = useRef(null);
   const activeRoomRef = useRef("");
 
@@ -27,8 +27,6 @@ export const useVideoSync = () => {
     const state = pendingSyncRef.current;
     if (!video || video.readyState === 0 || !state) return;
 
-    syncingRef.current = true;
-
     const currentTime = state.currentTime +
       (state.isPlaying ? (Date.now() - state.receivedAt) / 1000 : 0);
     const targetTime = Number.isFinite(video.duration)
@@ -36,20 +34,21 @@ export const useVideoSync = () => {
       : currentTime;
 
     if (Math.abs(video.currentTime - targetTime) > 0.5) {
+      syncingRef.current.seek = targetTime;
       video.currentTime = targetTime;
     }
 
-    if (state.isPlaying === true) {
-      video.play().catch(() => {});
+    if (state.isPlaying === true && video.paused) {
+      syncingRef.current.play = true;
+      video.play().catch(() => {
+        delete syncingRef.current.play;
+      });
     }
 
     if (state.isPlaying === false) {
+      if (!video.paused) syncingRef.current.pause = true;
       video.pause();
     }
-
-    setTimeout(() => {
-      syncingRef.current = false;
-    }, 300);
   }, []);
 
   useEffect(() => {
@@ -114,6 +113,7 @@ export const useVideoSync = () => {
     function onRoomError({ message }) {
       activeRoomRef.current = "";
       pendingSyncRef.current = null;
+      syncingRef.current = {};
       setJoined(false);
       setIsHost(false);
       setRoomId("");
@@ -147,17 +147,28 @@ export const useVideoSync = () => {
     const socket = socketRef.current;
     const video = videoRef.current;
 
+    if (!video) return;
+
+    const expected = syncingRef.current[type];
+    if (expected !== undefined) {
+      delete syncingRef.current[type];
+      if (type !== "seek" || Math.abs(video.currentTime - expected) <= 0.5) return;
+    }
+
     if (
       !socket ||
       !socket.connected ||
-      !video ||
       !isHost ||
-      syncingRef.current ||
       !roomId
     ) {
       return;
     }
 
+    pendingSyncRef.current = {
+      currentTime: video.currentTime,
+      isPlaying: !video.paused,
+      receivedAt: Date.now(),
+    };
     socket.emit("video-event", {
       roomId,
       type,
@@ -189,6 +200,7 @@ export const useVideoSync = () => {
 
     localStorage.removeItem("roomId");
     pendingSyncRef.current = null;
+    syncingRef.current = {};
     activeRoomRef.current = "";
 
     setJoined(false);
