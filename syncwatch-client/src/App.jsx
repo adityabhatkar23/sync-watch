@@ -79,13 +79,14 @@ function App() {
 
   useEffect(() => {
     if (user) connectSocket();
-  }, [user]);
+  }, [user, connectSocket]);
 
   useEffect(() => {
     if (!user || joined) return;
-    const roomFromURL = new URLSearchParams(window.location.search).get("room");
-    if (roomFromURL) joinRoom(roomFromURL);
-  }, [user, joined]);
+    const savedRoom = new URLSearchParams(window.location.search).get("room") ||
+      localStorage.getItem("roomId");
+    if (savedRoom) joinRoom(savedRoom);
+  }, [user, joined, joinRoom]);
 
   async function handleLogin(email, password) {
     const res = await fetch(`${BACKEND_URL}/auth/login`, {

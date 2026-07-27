@@ -7,6 +7,7 @@ export const useVideoSync = () => {
 
   const syncingRef = useRef(false);
   const pendingSyncRef = useRef(null);
+  const activeRoomRef = useRef("");
 
   const [roomId, setRoomId] = useState(() => {
     const params = new URLSearchParams(window.location.search);
@@ -59,6 +60,16 @@ export const useVideoSync = () => {
 
     socketRef.current = socket;
 
+    function onConnect() {
+      if (activeRoomRef.current) {
+        socket.emit("join-room", { roomId: activeRoomRef.current });
+      }
+    }
+
+    function onDisconnect() {
+      setIsHost(false);
+    }
+
     function onHostInfo({ isHost }) {
       setIsHost(isHost);
     }
@@ -73,6 +84,7 @@ export const useVideoSync = () => {
     }
 
     function onRoomJoined({ roomId }) {
+      activeRoomRef.current = roomId;
       setRoomId(roomId);
       setJoined(true);
 
@@ -86,6 +98,7 @@ export const useVideoSync = () => {
     }
 
     function onRoomCreated({ roomId }) {
+      activeRoomRef.current = roomId;
       setRoomId(roomId);
       setJoined(true);
 
@@ -99,9 +112,18 @@ export const useVideoSync = () => {
     }
 
     function onRoomError({ message }) {
+      activeRoomRef.current = "";
+      pendingSyncRef.current = null;
+      setJoined(false);
+      setIsHost(false);
+      setRoomId("");
+      localStorage.removeItem("roomId");
+      window.history.replaceState(null, "", window.location.pathname);
       alert(message);
     }
 
+    socket.on("connect", onConnect);
+    socket.on("disconnect", onDisconnect);
     socket.on("host-info", onHostInfo);
     socket.on("sync-video", onSyncVideo);
     socket.on("room-joined", onRoomJoined);
@@ -109,6 +131,8 @@ export const useVideoSync = () => {
     socket.on("room-error", onRoomError);
 
     return () => {
+      socket.off("connect", onConnect);
+      socket.off("disconnect", onDisconnect);
       socket.off("host-info", onHostInfo);
       socket.off("sync-video", onSyncVideo);
       socket.off("room-joined", onRoomJoined);
@@ -125,6 +149,7 @@ export const useVideoSync = () => {
 
     if (
       !socket ||
+      !socket.connected ||
       !video ||
       !isHost ||
       syncingRef.current ||
@@ -144,7 +169,7 @@ export const useVideoSync = () => {
     socketRef.current?.emit("create-room");
   };
 
-  const joinRoom = (id) => {
+  const joinRoom = useCallback((id) => {
     const socket = socketRef.current;
 
     if (!id?.trim()) {
@@ -155,7 +180,7 @@ export const useVideoSync = () => {
     socket.emit("join-room", {
       roomId: id.trim(),
     });
-  };
+  }, []);
 
   const leaveRoom = () => {
     const socket = socketRef.current;
@@ -164,6 +189,7 @@ export const useVideoSync = () => {
 
     localStorage.removeItem("roomId");
     pendingSyncRef.current = null;
+    activeRoomRef.current = "";
 
     setJoined(false);
     setIsHost(false);
@@ -176,13 +202,13 @@ export const useVideoSync = () => {
     );
   };
 
-  const connectSocket = () => {
+  const connectSocket = useCallback(() => {
     socketRef.current?.connect();
-  };
+  }, []);
 
-  const disconnectSocket = () => {
+  const disconnectSocket = useCallback(() => {
     socketRef.current?.disconnect();
-  };
+  }, []);
 
   return {
     videoRef,
