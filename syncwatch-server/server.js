@@ -61,6 +61,15 @@ app.post("/auth/register", async (req, res) => {
   if (password.length < 6) {
     return res.status(400).json({ message: "Password must be at least 6 characters" });
   }
+  if (email.trim().length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+    return res.status(400).json({ message: "A valid email is required" });
+  }
+  if (username.trim().length > 64 || /[\x00-\x1f\x7f]/.test(username)) {
+    return res.status(400).json({ message: "Username must be at most 64 characters without control characters" });
+  }
+  if (Buffer.byteLength(password, "utf8") > 72) {
+    return res.status(400).json({ message: "Password must be at most 72 bytes" });
+  }
 
   try {
     const existing = await pool.query(
@@ -102,6 +111,9 @@ app.post("/auth/login", async (req, res) => {
     typeof password !== "string" || !password.trim()
   ) {
     return res.status(400).json({ message: "Email and password are required" });
+  }
+  if (email.trim().length > 254 || Buffer.byteLength(password, "utf8") > 1024) {
+    return res.status(400).json({ message: "Email or password is too long" });
   }
 
   try {
