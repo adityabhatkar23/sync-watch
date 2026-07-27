@@ -1,7 +1,7 @@
 import Navbar from "./NavBar";
 
 
-export const VideoPlayer = ({ videoRef, roomId, isHost, onLeave, onEvent, onReady }) => {
+export const VideoPlayer = ({ videoRef, roomId, isHost, playbackError, onLeave, onEvent, onReady }) => {
   const handleFileChange = (e) => {
     const file = e.target.files[0];
     if (file && videoRef.current) {
@@ -16,6 +16,11 @@ export const VideoPlayer = ({ videoRef, roomId, isHost, onLeave, onEvent, onRead
         onLeave={onLeave}
         onFileChange={handleFileChange}
       />
+      {playbackError && (
+        <p role="alert" className="text-red-400 text-sm mb-4">
+          {playbackError}
+        </p>
+      )}
       <video
         className="md:h-[500px] w-full max-w-4xl rounded-2xl"
         ref={videoRef}

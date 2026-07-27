@@ -21,11 +21,13 @@ export const useVideoSync = () => {
 
   const [joined, setJoined] = useState(false);
   const [isHost, setIsHost] = useState(false);
+  const [playbackError, setPlaybackError] = useState("");
 
   const onVideoReady = useCallback(() => {
     const video = videoRef.current;
     const state = pendingSyncRef.current;
     if (!video || video.readyState === 0 || !state) return;
+    setPlaybackError("");
 
     const currentTime = state.currentTime +
       (state.isPlaying ? (Date.now() - state.receivedAt) / 1000 : 0);
@@ -40,12 +42,17 @@ export const useVideoSync = () => {
 
     if (state.isPlaying === true && video.paused) {
       syncingRef.current.play = true;
-      video.play().catch(() => {
+      video.play().catch((err) => {
+        if (pendingSyncRef.current !== state) return;
         delete syncingRef.current.play;
+        setPlaybackError(err.name === "NotAllowedError"
+          ? "Playback was blocked by your browser. Press play to continue."
+          : "Unable to play this video. Check the media file and try again.");
       });
     }
 
     if (state.isPlaying === false) {
+      delete syncingRef.current.play;
       if (!video.paused) syncingRef.current.pause = true;
       video.pause();
     }
@@ -117,6 +124,7 @@ export const useVideoSync = () => {
       setJoined(false);
       setIsHost(false);
       setRoomId("");
+      setPlaybackError("");
       localStorage.removeItem("roomId");
       window.history.replaceState(null, "", window.location.pathname);
       alert(message);
@@ -147,6 +155,7 @@ export const useVideoSync = () => {
     const socket = socketRef.current;
     const video = videoRef.current;
 
+    if (type === "play") setPlaybackError("");
     if (!video) return;
 
     const expected = syncingRef.current[type];
@@ -206,6 +215,7 @@ export const useVideoSync = () => {
     setJoined(false);
     setIsHost(false);
     setRoomId("");
+    setPlaybackError("");
 
     window.history.replaceState(
       null,
@@ -228,6 +238,7 @@ export const useVideoSync = () => {
     setRoomId,
     joined,
     isHost,
+    playbackError,
     joinRoom,
     leaveRoom,
     emitVideoEvent,

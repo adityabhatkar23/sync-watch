@@ -36,6 +36,7 @@ function App() {
     setRoomId,
     joined,
     isHost,
+    playbackError,
     joinRoom,
     leaveRoom,
     emitVideoEvent,
@@ -201,6 +202,7 @@ function App() {
       videoRef={videoRef}
       roomId={roomId}
       isHost={isHost}
+      playbackError={playbackError}
       onLeave={leaveRoom}
       onEvent={emitVideoEvent}
       onReady={onVideoReady}
