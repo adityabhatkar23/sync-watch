@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { io } from "socket.io-client";
 
 export const useVideoSync = () => {
@@ -6,6 +6,7 @@ export const useVideoSync = () => {
   const videoRef = useRef(null);
 
   const syncingRef = useRef(false);
+  const pendingSyncRef = useRef(null);
 
   const [roomId, setRoomId] = useState(() => {
     const params = new URLSearchParams(window.location.search);
@@ -20,6 +21,36 @@ export const useVideoSync = () => {
   const [joined, setJoined] = useState(false);
   const [isHost, setIsHost] = useState(false);
 
+  const onVideoReady = useCallback(() => {
+    const video = videoRef.current;
+    const state = pendingSyncRef.current;
+    if (!video || video.readyState === 0 || !state) return;
+
+    syncingRef.current = true;
+
+    const currentTime = state.currentTime +
+      (state.isPlaying ? (Date.now() - state.receivedAt) / 1000 : 0);
+    const targetTime = Number.isFinite(video.duration)
+      ? Math.min(currentTime, video.duration)
+      : currentTime;
+
+    if (Math.abs(video.currentTime - targetTime) > 0.5) {
+      video.currentTime = targetTime;
+    }
+
+    if (state.isPlaying === true) {
+      video.play().catch(() => {});
+    }
+
+    if (state.isPlaying === false) {
+      video.pause();
+    }
+
+    setTimeout(() => {
+      syncingRef.current = false;
+    }, 300);
+  }, []);
+
   useEffect(() => {
     const socket = io(import.meta.env.VITE_BACKEND_URL, {
       withCredentials: true,
@@ -33,27 +64,12 @@ export const useVideoSync = () => {
     }
 
     function onSyncVideo({ type, currentTime }) {
-      const video = videoRef.current;
-
-      if (!video) return;
-
-      syncingRef.current = true;
-
-      if (Math.abs(video.currentTime - currentTime) > 0.5) {
-        video.currentTime = currentTime;
-      }
-
-      if (type === "play") {
-        video.play().catch(() => {});
-      }
-
-      if (type === "pause") {
-        video.pause();
-      }
-
-      setTimeout(() => {
-        syncingRef.current = false;
-      }, 300);
+      pendingSyncRef.current = {
+        currentTime,
+        isPlaying: type === "seek" ? pendingSyncRef.current?.isPlaying : type === "play",
+        receivedAt: Date.now(),
+      };
+      onVideoReady();
     }
 
     function onRoomJoined({ roomId }) {
@@ -101,7 +117,7 @@ export const useVideoSync = () => {
 
       socket.disconnect();
     };
-  }, []);
+  }, [onVideoReady]);
 
   const emitVideoEvent = (type) => {
     const socket = socketRef.current;
@@ -147,6 +163,7 @@ export const useVideoSync = () => {
     socket.emit("leave-room", { roomId });
 
     localStorage.removeItem("roomId");
+    pendingSyncRef.current = null;
 
     setJoined(false);
     setIsHost(false);
@@ -176,6 +193,7 @@ export const useVideoSync = () => {
     joinRoom,
     leaveRoom,
     emitVideoEvent,
+    onVideoReady,
     createRoom,
     connectSocket,
     disconnectSocket,

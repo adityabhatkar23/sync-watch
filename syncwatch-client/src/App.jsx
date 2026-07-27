@@ -39,6 +39,7 @@ function App() {
     joinRoom,
     leaveRoom,
     emitVideoEvent,
+    onVideoReady,
     createRoom,
     connectSocket,
     disconnectSocket,
@@ -201,6 +202,7 @@ function App() {
       isHost={isHost}
       onLeave={leaveRoom}
       onEvent={emitVideoEvent}
+      onReady={onVideoReady}
       user={user}
       onLogout={handleLogout}
     />
