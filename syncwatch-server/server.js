@@ -1,6 +1,7 @@
 const express = require("express");
 const http = require("http");
 const { randomInt } = require("crypto");
+const { isIP } = require("net");
 const { Server } = require("socket.io");
 const cors = require("cors");
 const cookieParser = require("cookie-parser");
@@ -23,12 +24,65 @@ const pool = new Pool({
 
 const app = express();
 
+if (process.env.TRUST_PROXY) {
+  const proxies = process.env.TRUST_PROXY.split(",").map((value) => value.trim());
+  for (const proxy of proxies) {
+    const [address, prefix, extra] = proxy.split("/");
+    const version = isIP(address);
+    if (!version || extra !== undefined || (prefix !== undefined &&
+      (!/^\d+$/.test(prefix) || Number(prefix) > (version === 4 ? 32 : 128)))) {
+      throw new Error("TRUST_PROXY must contain trusted proxy IP addresses or CIDRs");
+    }
+  }
+  app.set("trust proxy", proxies);
+}
+
 app.use(cors({
   origin: CLIENT_URL,
   credentials: true
 }));
 app.use(express.json());
 app.use(cookieParser());
+
+function createRateLimit(limit, windowMs) {
+  const attempts = new Map();
+  return (key) => {
+    const now = Date.now();
+    let entry = attempts.get(key);
+    if (!entry || entry.resetAt <= now) {
+      if (attempts.size >= 10000) {
+        for (const [storedKey, value] of attempts) {
+          if (value.resetAt <= now) attempts.delete(storedKey);
+        }
+        if (attempts.size >= 10000) return windowMs;
+      }
+      entry = { count: 0, resetAt: now + windowMs };
+      attempts.set(key, entry);
+    }
+    if (entry.count >= limit) return entry.resetAt - now;
+    entry.count++;
+    return 0;
+  };
+}
+
+const limitAuthIP = createRateLimit(100, 15 * 60 * 1000);
+const limitRegistration = createRateLimit(10, 60 * 60 * 1000);
+const limitLogin = createRateLimit(20, 15 * 60 * 1000);
+
+app.use("/auth", (req, res, next) => {
+  const path = req.path.toLowerCase().replace(/\/+$/, "");
+  if (req.method !== "POST" || !["/login", "/register"].includes(path)) return next();
+
+  const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase().slice(0, 254) : "";
+  const retryAfter = limitAuthIP(req.ip) || (path === "/register"
+    ? limitRegistration(req.ip)
+    : limitLogin(email));
+  if (retryAfter) {
+    res.set("Retry-After", String(Math.ceil(retryAfter / 1000)));
+    return res.status(429).json({ message: "Too many authentication attempts. Please try again later." });
+  }
+  next();
+});
 
 const cookieOptions = {
   httpOnly: true,
