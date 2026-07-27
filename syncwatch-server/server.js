@@ -1,5 +1,6 @@
 const express = require("express");
 const http = require("http");
+const { randomInt } = require("crypto");
 const { Server } = require("socket.io");
 const cors = require("cors");
 const cookieParser = require("cookie-parser");
@@ -178,7 +179,7 @@ function generateRoomCode(length = 6) {
 
   do {
     code = Array.from({ length }, () =>
-      chars.charAt(Math.floor(Math.random() * chars.length))
+      chars.charAt(randomInt(chars.length))
     ).join("");
   } while (rooms[code]);
 
