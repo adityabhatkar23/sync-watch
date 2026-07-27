@@ -98,6 +98,9 @@ app.post("/auth/register", async (req, res) => {
     res.cookie("token", token, cookieOptions);
     return res.status(201).json({ user: { id: user.id, email: user.email, username: user.username } });
   } catch (err) {
+    if (err.code === "23505") {
+      return res.status(409).json({ message: "Email already in use" });
+    }
     console.error("[register]", err);
     return res.status(500).json({ message: "Server error" });
   }
