@@ -1,6 +1,6 @@
 const express = require("express");
 const http = require("http");
-const { randomInt } = require("crypto");
+const { createHash, randomInt, randomUUID } = require("crypto");
 const { isIP } = require("net");
 const { Server } = require("socket.io");
 const cors = require("cors");
@@ -91,6 +91,12 @@ const cookieOptions = {
   maxAge: 7 * 24 * 60 * 60 * 1000,
 };
 
+const revokedSessions = new Map();
+
+function sessionKey(token) {
+  return `session:${createHash("sha256").update(token).digest("hex")}`;
+}
+
 function verifyToken(token) {
   const user = jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"] });
   if (
@@ -100,7 +106,8 @@ function verifyToken(token) {
     typeof user.username !== "string" || !user.username.trim() ||
     !Number.isSafeInteger(user.iat) || !Number.isSafeInteger(user.exp) ||
     user.iat > Math.floor(Date.now() / 1000) ||
-    user.exp <= user.iat || user.exp - user.iat > 7 * 24 * 60 * 60
+    user.exp <= user.iat || user.exp - user.iat > 7 * 24 * 60 * 60 ||
+    revokedSessions.has(sessionKey(token))
   ) {
     throw new Error("Invalid token claims");
   }
@@ -163,7 +170,7 @@ app.post("/auth/register", async (req, res) => {
     const token = jwt.sign(
       { id: user.id, email: user.email, username: user.username },
       JWT_SECRET,
-      { algorithm: "HS256", expiresIn: "7d" }
+      { algorithm: "HS256", expiresIn: "7d", jwtid: randomUUID() }
     );
 
     res.cookie("token", token, cookieOptions);
@@ -204,7 +211,7 @@ app.post("/auth/login", async (req, res) => {
     const token = jwt.sign(
       { id: user.id, email: user.email, username: user.username },
       JWT_SECRET,
-      { algorithm: "HS256", expiresIn: "7d" }
+      { algorithm: "HS256", expiresIn: "7d", jwtid: randomUUID() }
     );
 
     res.cookie("token", token, cookieOptions);
@@ -216,6 +223,23 @@ app.post("/auth/login", async (req, res) => {
 });
 
 app.post("/auth/logout", (req, res) => {
+  const token = req.cookies?.token;
+  let user;
+  try {
+    if (token) user = verifyToken(token);
+  } catch {}
+
+  if (user) {
+    for (const [key, expiresAt] of revokedSessions) {
+      if (expiresAt <= Date.now()) revokedSessions.delete(key);
+    }
+    if (revokedSessions.size >= 10000) {
+      return res.status(503).json({ message: "Unable to log out. Please try again later." });
+    }
+    const key = sessionKey(token);
+    revokedSessions.set(key, user.exp * 1000);
+    io.in(key).disconnectSockets(true);
+  }
   res.clearCookie("token", cookieOptions);
   return res.json({ message: "Logged out" });
 });
@@ -244,6 +268,7 @@ io.use((socket, next) => {
     if (!token) return next(new Error("Not authenticated"));
 
     socket.user = verifyToken(token);
+    socket.data.sessionKey = sessionKey(token);
     next();
   } catch {
     return next(new Error("Invalid or expired token"));
@@ -280,6 +305,17 @@ function isValidRoomId(roomId) {
 
 io.on("connection", (socket) => {
   const { id: userId, username } = socket.user;
+  socket.join(socket.data.sessionKey);
+  const expiresAt = socket.user.exp * 1000;
+  const expirationTimer = setTimeout(() => socket.disconnect(true), Math.max(0, expiresAt - Date.now()));
+  expirationTimer.unref();
+  socket.use((packet, next) => {
+    if (Date.now() >= expiresAt || revokedSessions.has(socket.data.sessionKey)) {
+      socket.disconnect(true);
+      return;
+    }
+    next();
+  });
   console.log(`[connect] ${username} (${userId}) — socket ${socket.id}`);
 
   socket.on("create-room", () => {
@@ -370,6 +406,7 @@ io.on("connection", (socket) => {
   });
 
   socket.on("disconnect", () => {
+    clearTimeout(expirationTimer);
     console.log(
       `[disconnect] ${username} — socket ${socket.id}`
     );
