@@ -16,6 +16,15 @@ const CLIENT_URL = process.env.CLIENT_URL;
 
 if (!JWT_SECRET) throw new Error("JWT_SECRET env variable is not set");
 if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL env variable is not set");
+if (!CLIENT_URL) throw new Error("CLIENT_URL env variable is not set");
+
+const clientURL = new URL(CLIENT_URL);
+if (
+  !["http:", "https:"].includes(clientURL.protocol) ||
+  clientURL.username || clientURL.password ||
+  clientURL.pathname !== "/" || clientURL.search || clientURL.hash
+) throw new Error("CLIENT_URL must be an HTTP(S) origin");
+const clientOrigin = clientURL.origin;
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
@@ -37,8 +46,16 @@ if (process.env.TRUST_PROXY) {
   app.set("trust proxy", proxies);
 }
 
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if ((origin !== undefined && origin !== clientOrigin) ||
+    (!["GET", "HEAD", "OPTIONS"].includes(req.method) && origin !== clientOrigin)) {
+    return res.status(403).json({ message: "Origin not allowed" });
+  }
+  next();
+});
 app.use(cors({
-  origin: CLIENT_URL,
+  origin: clientOrigin,
   credentials: true
 }));
 app.use(express.json());
@@ -255,9 +272,15 @@ app.get("/health", (req, res) => {
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: {
-    origin: CLIENT_URL,
+    origin: clientOrigin,
     credentials: true,
   },
+  allowRequest: (req, callback) => callback(null, req.headers.origin === clientOrigin),
+});
+
+io.engine.use((req, res, next) => {
+  if (req.headers.origin !== clientOrigin) return next(new Error("Origin not allowed"));
+  next();
 });
 
 io.use((socket, next) => {
