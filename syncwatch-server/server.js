@@ -85,6 +85,9 @@ function createRateLimit(limit, windowMs) {
 const limitAuthIP = createRateLimit(100, 15 * 60 * 1000);
 const limitRegistration = createRateLimit(10, 60 * 60 * 1000);
 const limitLogin = createRateLimit(20, 15 * 60 * 1000);
+const limitRoomCreation = createRateLimit(10, 60 * 1000);
+const limitRoomJoin = createRateLimit(60, 60 * 1000);
+const limitSocketEvents = createRateLimit(120, 1000);
 
 app.use("/auth", (req, res, next) => {
   const path = req.path.toLowerCase().replace(/\/+$/, "");
@@ -279,6 +282,7 @@ app.get("/health", (req, res) => {
 
 const server = http.createServer(app);
 const io = new Server(server, {
+  maxHttpBufferSize: 4096,
   cors: {
     origin: clientOrigin,
     credentials: true,
@@ -345,11 +349,16 @@ io.on("connection", (socket) => {
       socket.disconnect(true);
       return;
     }
+    if (limitSocketEvents(userId)) return;
     next();
   });
   console.log(`[connect] ${username} (${userId}) — socket ${socket.id}`);
 
   socket.on("create-room", () => {
+    if (limitRoomCreation(userId)) {
+      socket.emit("room-error", { message: "Too many room creations. Please try again later." });
+      return;
+    }
     console.log("CREATE ROOM EVENT RECEIVED");
     handleLeave(socket, socket.data.roomId, userId, username);
   
@@ -379,6 +388,10 @@ io.on("connection", (socket) => {
   });
 
   socket.on("join-room", (payload) => {
+    if (limitRoomJoin(userId)) {
+      socket.emit("room-error", { message: "Too many join attempts. Please try again later." });
+      return;
+    }
     const { roomId } = payload || {};
     if (!isValidRoomId(roomId)) {
       socket.emit("room-error", { message: "Invalid room code" });
