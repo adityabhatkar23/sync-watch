@@ -2,6 +2,8 @@ const express = require("express");
 const http = require("http");
 const { createHash, randomInt, randomUUID } = require("crypto");
 const { isIP } = require("net");
+const { readFileSync } = require("fs");
+const { checkServerIdentity } = require("tls");
 const { Server } = require("socket.io");
 const cors = require("cors");
 const cookieParser = require("cookie-parser");
@@ -26,10 +28,31 @@ if (
 ) throw new Error("CLIENT_URL must be an HTTP(S) origin");
 const clientOrigin = clientURL.origin;
 
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  ssl: { rejectUnauthorized: false },
-});
+const databaseURL = new URL(process.env.DATABASE_URL);
+const sslMode = databaseURL.searchParams.get("sslmode") || process.env.PGSSLMODE || "verify-full";
+if (
+  databaseURL.searchParams.getAll("sslmode").length > 1 ||
+  !["disable", "prefer", "require", "verify-ca", "verify-full"].includes(sslMode) ||
+  (process.env.NODE_ENV === "production" && sslMode === "disable") ||
+  (databaseURL.searchParams.has("ssl") && !["true", "1"].includes(databaseURL.searchParams.get("ssl")))
+) throw new Error("Database TLS requires certificate verification; sslmode=disable is only for development");
+
+const databaseHost = databaseURL.searchParams.get("host") || databaseURL.hostname;
+const databaseSSL = sslMode === "disable" ? false : {
+  rejectUnauthorized: true,
+  checkServerIdentity: (hostname, certificate) => checkServerIdentity(databaseHost, certificate),
+};
+for (const [parameter, variable, option] of [
+  ["sslrootcert", "PGSSLROOTCERT", "ca"],
+  ["sslcert", "PGSSLCERT", "cert"],
+  ["sslkey", "PGSSLKEY", "key"],
+]) {
+  const filename = databaseURL.searchParams.get(parameter) || process.env[variable];
+  if (filename && databaseSSL) databaseSSL[option] = readFileSync(filename, "utf8");
+  databaseURL.searchParams.delete(parameter);
+}
+for (const parameter of ["ssl", "sslmode", "uselibpqcompat"]) databaseURL.searchParams.delete(parameter);
+const pool = new Pool({ connectionString: databaseURL.toString(), ssl: databaseSSL });
 
 const app = express();
 
