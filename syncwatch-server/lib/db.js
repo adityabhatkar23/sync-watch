@@ -1,14 +1,7 @@
-import pkg from "pg";
-const { Pool } = pkg;
- 
-if (!process.env.DATABASE_URL) {
-  throw new Error("DATABASE_URL environment variable is not set");
+const { Pool } = require("pg");
+
+function createPool(database) {
+  return new Pool(database);
 }
- 
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  ssl: { rejectUnauthorized: true },
-});
- 
-export default pool;
- 
+
+module.exports = { createPool };
