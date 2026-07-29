@@ -1,110 +1,117 @@
-import { Router } from "express";
-import bcrypt from "bcryptjs";
-import jwt from "jsonwebtoken";
-import pool from "../lib/db.js";
-import { requireAuth } from "../middleware/auth.js";
+const { Router } = require("express");
+const bcrypt = require("bcryptjs");
+const { createAuthMiddleware } = require("../middleware/auth");
 
-const router = Router();
-const JWT_SECRET = process.env.JWT_SECRET;
+function createAuthRouter({ pool, session, cookieOptions, disconnectSession }) {
+  const router = Router();
+  const { requireAuth } = createAuthMiddleware(session);
 
-const cookieOptions = {
-  httpOnly: true,
-  secure: true,
-  sameSite: "none",
-  maxAge: 7 * 24 * 60 * 60 * 1000,
-};
+  router.post("/register", async (req, res) => {
+    const { email, username, password } = req.body || {};
 
-router.post("/register", async (req, res) => {
-  const { email, username, password } = req.body;
-
-  if (!email || !username || !password) {
-    return res.status(400).json({ message: "All fields are required" });
-  }
-
-  if (password.length < 6) {
-    return res.status(400).json({ message: "Password must be at least 6 characters" });
-  }
-
-  try {
-    const existing = await pool.query(
-      "SELECT id FROM users WHERE LOWER(email) = LOWER($1)",
-      [email]
-    );
-
-    if (existing.rows.length > 0) {
-      return res.status(409).json({ message: "Email already in use" });
+    if (
+      typeof email !== "string" || !email.trim() ||
+      typeof username !== "string" || !username.trim() ||
+      typeof password !== "string" || !password.trim()
+    ) {
+      return res.status(400).json({ message: "All fields are required" });
+    }
+    if (password.length < 6) {
+      return res.status(400).json({ message: "Password must be at least 6 characters" });
+    }
+    if (email.trim().length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      return res.status(400).json({ message: "A valid email is required" });
+    }
+    if (username.trim().length > 64 || /[\x00-\x1f\x7f]/.test(username)) {
+      return res.status(400).json({ message: "Username must be at most 64 characters without control characters" });
+    }
+    if (Buffer.byteLength(password, "utf8") > 72) {
+      return res.status(400).json({ message: "Password must be at most 72 bytes" });
     }
 
-    const password_hash = await bcrypt.hash(password, 12);
+    try {
+      const existing = await pool.query(
+        "SELECT id FROM users WHERE LOWER(email) = LOWER($1)",
+        [email.trim()]
+      );
+      if (existing.rows.length > 0) {
+        return res.status(409).json({ message: "Email already in use" });
+      }
 
-    const result = await pool.query(
-      `INSERT INTO users (email, username, password_hash)
-       VALUES ($1, $2, $3)
-       RETURNING id, email, username`,
-      [email.toLowerCase(), username, password_hash]
-    );
+      const password_hash = await bcrypt.hash(password, 12);
+      const result = await pool.query(
+        `INSERT INTO users (email, username, password_hash)
+         VALUES ($1, $2, $3)
+         RETURNING id, email, username`,
+        [email.trim().toLowerCase(), username.trim(), password_hash]
+      );
 
-    const user = result.rows[0];
-    const token = jwt.sign(
-      { id: user.id, email: user.email, username: user.username },
-      JWT_SECRET,
-      { expiresIn: "7d" }
-    );
+      const user = result.rows[0];
+      res.cookie("token", session.createToken(user), { ...cookieOptions, maxAge: 7 * 24 * 60 * 60 * 1000 });
+      return res.status(201).json({ user: { id: user.id, email: user.email, username: user.username } });
+    } catch (err) {
+      if (err.code === "23505") {
+        return res.status(409).json({ message: "Email already in use" });
+      }
+      console.error("[register]", err);
+      return res.status(500).json({ message: "Server error" });
+    }
+  });
 
-    res.cookie("token", token, cookieOptions);
-    return res.status(201).json({ user: { id: user.id, email: user.email, username: user.username } });
-  } catch (err) {
-    console.error("[register]", err);
-    return res.status(500).json({ message: "Server error" });
-  }
-});
+  router.post("/login", async (req, res) => {
+    const { email, password } = req.body || {};
 
-router.post("/login", async (req, res) => {
-  const { email, password } = req.body;
-
-  if (!email || !password) {
-    return res.status(400).json({ message: "Email and password are required" });
-  }
-
-  try {
-    const result = await pool.query(
-      "SELECT id, email, username, password_hash FROM users WHERE LOWER(email) = LOWER($1)",
-      [email]
-    );
-
-    const user = result.rows[0];
-
-    if (!user) {
-      return res.status(401).json({ message: "Invalid email or password" });
+    if (
+      typeof email !== "string" || !email.trim() ||
+      typeof password !== "string" || !password.trim()
+    ) {
+      return res.status(400).json({ message: "Email and password are required" });
+    }
+    if (email.trim().length > 254 || Buffer.byteLength(password, "utf8") > 1024) {
+      return res.status(400).json({ message: "Email or password is too long" });
     }
 
-    const valid = await bcrypt.compare(password, user.password_hash);
+    try {
+      const result = await pool.query(
+        "SELECT id, email, username, password_hash FROM users WHERE LOWER(email) = LOWER($1)",
+        [email.trim()]
+      );
+      const user = result.rows[0];
 
-    if (!valid) {
-      return res.status(401).json({ message: "Invalid email or password" });
+      if (!user || !(await bcrypt.compare(password, user.password_hash))) {
+        return res.status(401).json({ message: "Invalid email or password" });
+      }
+
+      res.cookie("token", session.createToken(user), { ...cookieOptions, maxAge: 7 * 24 * 60 * 60 * 1000 });
+      return res.json({ user: { id: user.id, email: user.email, username: user.username } });
+    } catch (err) {
+      console.error("[login]", err);
+      return res.status(500).json({ message: "Server error" });
     }
+  });
 
-    const token = jwt.sign(
-      { id: user.id, email: user.email, username: user.username },
-      JWT_SECRET,
-      { expiresIn: "7d" }
-    );
+  router.post("/logout", (req, res) => {
+    const token = req.cookies?.token;
+    let user;
+    try {
+      if (token) user = session.verifyToken(token);
+    } catch {}
 
-    res.cookie("token", token, cookieOptions);
-    return res.json({ user: { id: user.id, email: user.email, username: user.username } });
-  } catch (err) {
-    console.error("[login]", err);
-    return res.status(500).json({ message: "Server error" });
-  }
-});
+    if (user) {
+      if (!session.revokeSession(token, user)) {
+        return res.status(503).json({ message: "Unable to log out. Please try again later." });
+      }
+      disconnectSession(session.sessionKey(token));
+    }
+    res.clearCookie("token", cookieOptions);
+    return res.json({ message: "Logged out" });
+  });
 
-router.post("/logout", (req, res) => {
-  res.clearCookie("token", cookieOptions);
-  return res.json({ message: "Logged out" });
-});
+  router.get("/me", requireAuth, (req, res) => {
+    return res.json({ user: req.user });
+  });
 
-router.get("/me", requireAuth, (req, res) => {
-  return res.json({ user: req.user });
-});
+  return router;
+}
 
-export default router;
+module.exports = { createAuthRouter };

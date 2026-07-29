@@ -1,4 +1,4 @@
-const { createHash } = require("crypto");
+const { createHash, randomUUID } = require("crypto");
 const jwt = require("jsonwebtoken");
 
 function createSessionManager(jwtSecret) {
@@ -25,7 +25,24 @@ function createSessionManager(jwtSecret) {
     return user;
   }
 
-  return { revokedSessions, sessionKey, verifyToken };
+  function createToken(user) {
+    return jwt.sign(
+      { id: user.id, email: user.email, username: user.username },
+      jwtSecret,
+      { algorithm: "HS256", expiresIn: "7d", jwtid: randomUUID() }
+    );
+  }
+
+  function revokeSession(token, user) {
+    for (const [key, expiresAt] of revokedSessions) {
+      if (expiresAt <= Date.now()) revokedSessions.delete(key);
+    }
+    if (revokedSessions.size >= 10000) return false;
+    revokedSessions.set(sessionKey(token), user.exp * 1000);
+    return true;
+  }
+
+  return { revokedSessions, sessionKey, verifyToken, createToken, revokeSession };
 }
 
 module.exports = { createSessionManager };
