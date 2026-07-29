@@ -1,6 +1,6 @@
 const express = require("express");
 const http = require("http");
-const { createHash, randomInt, randomUUID } = require("crypto");
+const { randomInt, randomUUID } = require("crypto");
 const { Server } = require("socket.io");
 const cors = require("cors");
 const cookieParser = require("cookie-parser");
@@ -8,6 +8,8 @@ const jwt = require("jsonwebtoken");
 const bcrypt = require("bcryptjs");
 const { loadConfig } = require("./lib/config");
 const { createPool } = require("./lib/db");
+const { createSessionManager } = require("./lib/session");
+const { createAuthMiddleware } = require("./middleware/auth");
 
 const config = loadConfig();
 const {
@@ -81,40 +83,9 @@ app.use("/auth", (req, res, next) => {
   next();
 });
 
-const revokedSessions = new Map();
-
-function sessionKey(token) {
-  return `session:${createHash("sha256").update(token).digest("hex")}`;
-}
-
-function verifyToken(token) {
-  const user = jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"] });
-  if (
-    !user || typeof user !== "object" ||
-    !(Number.isSafeInteger(user.id) && user.id > 0 || typeof user.id === "string" && user.id.trim()) ||
-    typeof user.email !== "string" || !user.email.trim() ||
-    typeof user.username !== "string" || !user.username.trim() ||
-    !Number.isSafeInteger(user.iat) || !Number.isSafeInteger(user.exp) ||
-    user.iat > Math.floor(Date.now() / 1000) ||
-    user.exp <= user.iat || user.exp - user.iat > 7 * 24 * 60 * 60 ||
-    revokedSessions.has(sessionKey(token))
-  ) {
-    throw new Error("Invalid token claims");
-  }
-  return user;
-}
-
-function requireAuth(req, res, next) {
-  const token = req.cookies?.token;
-  if (!token) return res.status(401).json({ message: "Not authenticated" });
-
-  try {
-    req.user = verifyToken(token);
-    next();
-  } catch {
-    return res.status(401).json({ message: "Invalid or expired token" });
-  }
-}
+const session = createSessionManager(JWT_SECRET);
+const { revokedSessions, sessionKey, verifyToken } = session;
+const { requireAuth, socketAuthMiddleware } = createAuthMiddleware(session);
 
 app.post("/auth/register", async (req, res) => {
   const { email, username, password } = req.body || {};
@@ -257,28 +228,7 @@ io.engine.use((req, res, next) => {
   next();
 });
 
-io.use((socket, next) => {
-  try {
-    const cookieHeader = socket.handshake.headers.cookie || "";
-    const token = parseCookie(cookieHeader, "token");
-
-    if (!token) return next(new Error("Not authenticated"));
-
-    socket.user = verifyToken(token);
-    socket.data.sessionKey = sessionKey(token);
-    next();
-  } catch {
-    return next(new Error("Invalid or expired token"));
-  }
-});
-
-function parseCookie(cookieStr, name) {
-  const match = cookieStr
-    .split(";")
-    .map((c) => c.trim())
-    .find((c) => c.startsWith(`${name}=`));
-  return match ? decodeURIComponent(match.slice(name.length + 1)) : null;
-}
+io.use(socketAuthMiddleware);
 
 function generateRoomCode(length = 6) {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
