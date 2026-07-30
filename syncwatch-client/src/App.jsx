@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { useVideoSync } from "./hooks/useVideoSync";
+import { useAuth } from "./hooks/useAuth";
 import { UsernameScreen } from "./components/UsernameScreen";
 import { JoinRoomScreen } from "./components/JoinRoomScreen";
 import { VideoPlayer } from "./components/VideoPlayer";
@@ -17,8 +18,7 @@ const loadingMessages = [
 ];
 
 function App() {
-  const [user, setUser] = useState(null);
-  const [authLoading, setAuthLoading] = useState(true);
+  const { user, authLoading, login, register, logout } = useAuth();
   const [serverReady, setServerReady] = useState(false);
   const [messageIndex, setMessageIndex] = useState(0);
   useEffect(() => {
@@ -51,9 +51,7 @@ function App() {
 
     async function checkHealth() {
       try {
-        const res = await fetch(
-          `${import.meta.env.VITE_BACKEND_URL}/health`
-        );
+        const res = await fetch(`${BACKEND_URL}/health`);
 
         if (res.ok) {
           setServerReady(true);
@@ -72,14 +70,6 @@ function App() {
   }, []);
 
   useEffect(() => {
-    fetch(`${BACKEND_URL}/auth/me`, { credentials: "include" })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => { if (data?.user) setUser(data.user); })
-      .catch(() => { })
-      .finally(() => setAuthLoading(false));
-  }, []);
-
-  useEffect(() => {
     if (user) connectSocket();
   }, [user, connectSocket]);
 
@@ -90,38 +80,10 @@ function App() {
     if (savedRoom) joinRoom(savedRoom);
   }, [user, joined, joinRoom]);
 
-  async function handleLogin(email, password) {
-    const res = await fetch(`${BACKEND_URL}/auth/login`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "include",
-      body: JSON.stringify({ email, password }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.message || "Login failed");
-    setUser(data.user);
-  }
-
-  async function handleRegister(email, username, password) {
-    const res = await fetch(`${BACKEND_URL}/auth/register`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "include",
-      body: JSON.stringify({ email, username, password }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.message || "Registration failed");
-    setUser(data.user);
-  }
-
   async function handleLogout() {
     if (joined) leaveRoom();
     disconnectSocket();
-    await fetch(`${BACKEND_URL}/auth/logout`, {
-      method: "POST",
-      credentials: "include",
-    });
-    setUser(null);
+    await logout();
   }
 
   if (!serverReady) {
@@ -179,8 +141,8 @@ function App() {
   if (!user) {
     return (
       <UsernameScreen
-        onLogin={handleLogin}
-        onRegister={handleRegister}
+        onLogin={login}
+        onRegister={register}
       />
     );
   }
