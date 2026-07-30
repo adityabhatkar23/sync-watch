@@ -1,0 +1,48 @@
+const { Server } = require("socket.io");
+const { createAuthMiddleware } = require("../middleware/auth");
+const { requireSocketOrigin } = require("../middleware/origin");
+const { createRoomManager } = require("./rooms");
+const { registerPlaybackHandlers } = require("./playback");
+
+function createSocketServer(server, { config, session, limits }) {
+  const { clientOrigin } = config;
+  const io = new Server(server, {
+    maxHttpBufferSize: 4096,
+    cors: { origin: clientOrigin, credentials: true },
+    allowRequest: (req, callback) => callback(null, req.headers.origin === clientOrigin),
+  });
+  const { socketAuthMiddleware } = createAuthMiddleware(session);
+  io.engine.use(requireSocketOrigin(clientOrigin));
+  io.use(socketAuthMiddleware);
+
+  const { rooms, registerRoomHandlers, leaveAllRooms } = createRoomManager(io, limits);
+  io.on("connection", (socket) => {
+    const { id: userId, username } = socket.user;
+    socket.join(socket.data.sessionKey);
+    const expiresAt = socket.user.exp * 1000;
+    const expirationTimer = setTimeout(() => socket.disconnect(true), Math.max(0, expiresAt - Date.now()));
+    expirationTimer.unref();
+    socket.use((packet, next) => {
+      if (Date.now() >= expiresAt || session.revokedSessions.has(socket.data.sessionKey)) {
+        socket.disconnect(true);
+        return;
+      }
+      if (limits.limitSocketEvents(userId)) return;
+      next();
+    });
+    console.log(`[connect] ${username} (${userId}) — socket ${socket.id}`);
+
+    registerRoomHandlers(socket);
+    registerPlaybackHandlers(socket, rooms);
+
+    socket.on("disconnect", () => {
+      clearTimeout(expirationTimer);
+      console.log(`[disconnect] ${username} — socket ${socket.id}`);
+      leaveAllRooms(socket);
+    });
+  });
+
+  return { io, rooms };
+}
+
+module.exports = { createSocketServer };
