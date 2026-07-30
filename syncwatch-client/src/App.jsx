@@ -58,7 +58,7 @@ function App() {
           setServerReady(true);
           clearInterval(interval);
         }
-      } catch (err) {
+      } catch {
         console.log("Server sleeping...");
       }
     }
