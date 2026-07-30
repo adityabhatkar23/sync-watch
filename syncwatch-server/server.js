@@ -5,7 +5,7 @@ const { createPool } = require("./lib/db");
 const { createSessionManager } = require("./lib/session");
 const { createRateLimits } = require("./lib/rateLimit");
 const { createRoomManager } = require("./lib/rooms");
-const { isValidRoomId } = require("./lib/roomCode");
+const { registerPlaybackHandlers } = require("./lib/playback");
 const { createAuthMiddleware } = require("./middleware/auth");
 const { requireSocketOrigin } = require("./middleware/origin");
 const { createApp } = require("./app");
@@ -64,27 +64,7 @@ io.on("connection", (socket) => {
   console.log(`[connect] ${username} (${userId}) — socket ${socket.id}`);
 
   registerRoomHandlers(socket);
-
-  socket.on("video-event", (payload) => {
-    const { roomId, type, currentTime } = payload || {};
-    if (
-      !isValidRoomId(roomId) ||
-      !["play", "pause", "seek"].includes(type) ||
-      !Number.isFinite(currentTime) ||
-      currentTime < 0
-    ) return;
-
-    const room = rooms[roomId];
-    if (!room) return;
-    if (room.users[socket.id] !== room.hostUserId) return;
-
-    room.state.currentTime = currentTime;
-    room.state.updatedAt = Date.now();
-    if (type === "play" || type === "pause") {
-      room.state.isPlaying = type === "play";
-    }
-    socket.to(roomId).emit("sync-video", { type, currentTime });
-  });
+  registerPlaybackHandlers(socket, rooms);
 
   socket.on("disconnect", () => {
     clearTimeout(expirationTimer);

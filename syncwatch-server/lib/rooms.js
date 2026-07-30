@@ -1,4 +1,5 @@
 const { generateRoomCode, isValidRoomId } = require("./roomCode");
+const { getPlaybackState } = require("./playback");
 
 function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
   const rooms = {};
@@ -85,10 +86,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
       const isHost = rooms[roomId].hostUserId === userId;
       socket.emit("host-info", { isHost });
 
-      const { isPlaying, updatedAt } = rooms[roomId].state;
-      const currentTime = rooms[roomId].state.currentTime +
-        (isPlaying ? (Date.now() - updatedAt) / 1000 : 0);
-      socket.emit("sync-video", { type: isPlaying ? "play" : "pause", currentTime });
+      socket.emit("sync-video", getPlaybackState(rooms[roomId].state));
       socket.emit("room-created", { roomId });
       console.log(`[join-room] ${username} joined room ${roomId}`);
     });
