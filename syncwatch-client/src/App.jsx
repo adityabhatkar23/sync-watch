@@ -6,19 +6,20 @@ import { VideoPlayer } from "./components/VideoPlayer";
 
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL;
 
+const loadingMessages = [
+  "Waking up the Render server...",
+  "Render free tier puts inactive servers to sleep...",
+  "Starting backend services...",
+  "Reconnecting real-time sockets...",
+  "Restoring your session securely...",
+  "Cold starts can take around 20–60 seconds...",
+  "Almost ready...",
+];
+
 function App() {
   const [user, setUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [serverReady, setServerReady] = useState(false);
-  const loadingMessages = [
-    "Waking up the Render server...",
-    "Render free tier puts inactive servers to sleep...",
-    "Starting backend services...",
-    "Reconnecting real-time sockets...",
-    "Restoring your session securely...",
-    "Cold starts can take around 20–60 seconds...",
-    "Almost ready...",
-  ];
   const [messageIndex, setMessageIndex] = useState(0);
   useEffect(() => {
     const interval = setInterval(() => {
