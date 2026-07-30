@@ -1,14 +1,13 @@
-const express = require("express");
 const http = require("http");
 const { randomInt } = require("crypto");
 const { Server } = require("socket.io");
-const cors = require("cors");
-const cookieParser = require("cookie-parser");
 const { loadConfig } = require("./lib/config");
 const { createPool } = require("./lib/db");
 const { createSessionManager } = require("./lib/session");
+const { createRateLimits } = require("./lib/rateLimit");
 const { createAuthMiddleware } = require("./middleware/auth");
-const { createAuthRouter } = require("./routes/auth");
+const { requireSocketOrigin } = require("./middleware/origin");
+const { createApp } = require("./app");
 
 const config = loadConfig();
 const {
@@ -16,78 +15,20 @@ const {
   jwtSecret: JWT_SECRET,
   clientOrigin,
   database,
-  cookieOptions,
 } = config;
 const pool = createPool(database);
-
-const app = express();
-
-if (config.trustProxy) app.set("trust proxy", config.trustProxy);
-
-app.use((req, res, next) => {
-  const origin = req.headers.origin;
-  if ((origin !== undefined && origin !== clientOrigin) ||
-    (!["GET", "HEAD", "OPTIONS"].includes(req.method) && origin !== clientOrigin)) {
-    return res.status(403).json({ message: "Origin not allowed" });
-  }
-  next();
-});
-app.use(cors({
-  origin: clientOrigin,
-  credentials: true
-}));
-app.use(express.json());
-app.use(cookieParser());
-
-function createRateLimit(limit, windowMs) {
-  const attempts = new Map();
-  return (key) => {
-    const now = Date.now();
-    let entry = attempts.get(key);
-    if (!entry || entry.resetAt <= now) {
-      if (attempts.size >= 10000) {
-        for (const [storedKey, value] of attempts) {
-          if (value.resetAt <= now) attempts.delete(storedKey);
-        }
-        if (attempts.size >= 10000) return windowMs;
-      }
-      entry = { count: 0, resetAt: now + windowMs };
-      attempts.set(key, entry);
-    }
-    if (entry.count >= limit) return entry.resetAt - now;
-    entry.count++;
-    return 0;
-  };
-}
-
-const limitAuthIP = createRateLimit(100, 15 * 60 * 1000);
-const limitRegistration = createRateLimit(10, 60 * 60 * 1000);
-const limitLogin = createRateLimit(20, 15 * 60 * 1000);
-const limitRoomCreation = createRateLimit(10, 60 * 1000);
-const limitRoomJoin = createRateLimit(60, 60 * 1000);
-const limitSocketEvents = createRateLimit(120, 1000);
-
-app.use("/auth", (req, res, next) => {
-  const path = req.path.toLowerCase().replace(/\/+$/, "");
-  if (req.method !== "POST" || !["/login", "/register"].includes(path)) return next();
-
-  const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase().slice(0, 254) : "";
-  const retryAfter = limitAuthIP(req.ip) || (path === "/register"
-    ? limitRegistration(req.ip)
-    : limitLogin(email));
-  if (retryAfter) {
-    res.set("Retry-After", String(Math.ceil(retryAfter / 1000)));
-    return res.status(429).json({ message: "Too many authentication attempts. Please try again later." });
-  }
-  next();
-});
-
+const limits = createRateLimits();
+const { limitRoomCreation, limitRoomJoin, limitSocketEvents } = limits;
 const session = createSessionManager(JWT_SECRET);
 const { revokedSessions } = session;
 const { socketAuthMiddleware } = createAuthMiddleware(session);
 
-app.get("/health", (req, res) => {
-  res.status(200).json({ status: "ok", uptime: process.uptime(), timeStamp: Date.now() });
+const app = createApp({
+  config,
+  pool,
+  session,
+  limits,
+  disconnectSession: (key) => io.in(key).disconnectSockets(true),
 });
 
 const server = http.createServer(app);
@@ -100,19 +41,8 @@ const io = new Server(server, {
   allowRequest: (req, callback) => callback(null, req.headers.origin === clientOrigin),
 });
 
-io.engine.use((req, res, next) => {
-  if (req.headers.origin !== clientOrigin) return next(new Error("Origin not allowed"));
-  next();
-});
-
+io.engine.use(requireSocketOrigin(clientOrigin));
 io.use(socketAuthMiddleware);
-
-app.use("/auth", createAuthRouter({
-  pool,
-  session,
-  cookieOptions,
-  disconnectSession: (key) => io.in(key).disconnectSockets(true),
-}));
 
 function generateRoomCode(length = 6) {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
