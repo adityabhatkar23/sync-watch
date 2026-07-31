@@ -1,5 +1,7 @@
 const { generateRoomCode, isValidRoomId } = require("./roomCode");
 const { getPlaybackState } = require("./playback");
+const { serverNow } = require("./clock");
+const { randomUUID } = require("crypto");
 
 function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
   const rooms = {};
@@ -10,6 +12,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
     if (!room || room.users[socket.id] !== userId) return;
 
     delete room.users[socket.id];
+    delete room.commandSequences[socket.id];
     socket.leave(roomId);
     if (socket.data.roomId === roomId) delete socket.data.roomId;
 
@@ -23,10 +26,16 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
     if (room.hostUserId === userId && !remaining.some(([, id]) => id === userId)) {
       const newHostUserId = remaining[0][1];
       room.hostUserId = newHostUserId;
+      const snapshot = getPlaybackState(room.state, roomId, room.generation);
+      room.state.currentTime = snapshot.currentTime;
+      room.state.updatedAt = snapshot.updatedAt;
+      room.state.hostEpoch++;
+      room.state.revision++;
 
       for (const [socketId, memberUserId] of remaining) {
-        io.to(socketId).emit("host-info", { isHost: memberUserId === newHostUserId });
+        io.to(socketId).emit("host-info", { isHost: memberUserId === newHostUserId, hostEpoch: room.state.hostEpoch, generation: room.generation });
       }
+      io.to(roomId).emit("sync-video", getPlaybackState(room.state, roomId, room.generation, room.state.updatedAt));
       console.log(`[host-changed] room ${roomId} → new host ${newHostUserId}`);
     }
   }
@@ -56,11 +65,14 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
       rooms[roomId] = {
         hostUserId: userId,
         users: { [socket.id]: userId },
-        state: { currentTime: 0, isPlaying: false, updatedAt: Date.now() },
+        generation: randomUUID(),
+        commandSequences: {},
+        state: { currentTime: 0, isPlaying: false, playbackRate: 1, updatedAt: serverNow(), revision: 0, hostEpoch: 0 },
       };
 
-      socket.emit("host-info", { isHost: true });
-      socket.emit("room-created", { roomId });
+      socket.emit("host-info", { isHost: true, hostEpoch: 0, generation: rooms[roomId].generation });
+      socket.emit("sync-video", getPlaybackState(rooms[roomId].state, roomId, rooms[roomId].generation));
+      socket.emit("room-created", { roomId, generation: rooms[roomId].generation, hostEpoch: 0 });
     });
 
     socket.on("join-room", (payload) => {
@@ -84,10 +96,10 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
       rooms[roomId].users[socket.id] = userId;
 
       const isHost = rooms[roomId].hostUserId === userId;
-      socket.emit("host-info", { isHost });
+      socket.emit("host-info", { isHost, hostEpoch: rooms[roomId].state.hostEpoch, generation: rooms[roomId].generation });
 
-      socket.emit("sync-video", getPlaybackState(rooms[roomId].state));
-      socket.emit("room-created", { roomId });
+      socket.emit("sync-video", getPlaybackState(rooms[roomId].state, roomId, rooms[roomId].generation));
+      socket.emit("room-created", { roomId, generation: rooms[roomId].generation, hostEpoch: rooms[roomId].state.hostEpoch });
       console.log(`[join-room] ${username} joined room ${roomId}`);
     });
 

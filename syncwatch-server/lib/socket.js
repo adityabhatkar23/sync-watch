@@ -33,7 +33,7 @@ function createSocketServer(server, { config, session, limits }) {
     console.log(`[connect] ${username} (${userId}) — socket ${socket.id}`);
 
     registerRoomHandlers(socket);
-    registerPlaybackHandlers(socket, rooms);
+    registerPlaybackHandlers(socket, rooms, io);
 
     socket.on("disconnect", () => {
       clearTimeout(expirationTimer);

@@ -1,31 +1,58 @@
 const { isValidRoomId } = require("./roomCode");
+const { serverNow } = require("./clock");
 
-function getPlaybackState(state) {
-  const { isPlaying, updatedAt } = state;
-  const currentTime = state.currentTime + (isPlaying ? (Date.now() - updatedAt) / 1000 : 0);
-  return { type: isPlaying ? "play" : "pause", currentTime };
+function getPlaybackState(state, roomId, generation, now = serverNow()) {
+  const elapsed = Math.max(0, (now - state.updatedAt) / 1000);
+  const currentTime = state.currentTime + (state.isPlaying ? elapsed * state.playbackRate : 0);
+  return {
+    type: state.isPlaying ? "play" : "pause",
+    currentTime,
+    isPlaying: state.isPlaying,
+    updatedAt: now,
+    playbackRate: state.playbackRate,
+    revision: state.revision,
+    generation,
+    hostEpoch: state.hostEpoch,
+    roomId,
+  };
 }
 
-function registerPlaybackHandlers(socket, rooms) {
+function registerPlaybackHandlers(socket, rooms, io) {
   socket.on("video-event", (payload) => {
     const { roomId, type, currentTime } = payload || {};
     if (
       !isValidRoomId(roomId) ||
       !["play", "pause", "seek"].includes(type) ||
       !Number.isFinite(currentTime) ||
-      currentTime < 0
+      currentTime < 0 ||
+      (payload.playbackRate !== undefined && (!Number.isFinite(payload.playbackRate) || payload.playbackRate < 0.25 || payload.playbackRate > 4)) ||
+      (payload.sequence !== undefined && (!Number.isSafeInteger(payload.sequence) || payload.sequence < 1))
     ) return;
 
     const room = rooms[roomId];
     if (!room) return;
     if (room.users[socket.id] !== room.hostUserId) return;
+    if ([payload.generation, payload.hostEpoch, payload.sequence].some((value) => value !== undefined) &&
+      (typeof payload.generation !== "string" || !Number.isSafeInteger(payload.hostEpoch) || !Number.isSafeInteger(payload.sequence))) return;
+    if (payload.generation !== undefined && payload.generation !== room.generation) return;
+    if (payload.hostEpoch !== undefined && payload.hostEpoch !== room.state.hostEpoch) return;
+    const previousSequence = room.commandSequences[socket.id] || 0;
+    if (payload.sequence !== undefined && payload.sequence <= previousSequence) return;
 
     room.state.currentTime = currentTime;
-    room.state.updatedAt = Date.now();
+    room.state.updatedAt = serverNow();
+    room.state.revision++;
+    if (payload.sequence !== undefined) room.commandSequences[socket.id] = payload.sequence;
     if (type === "play" || type === "pause") {
       room.state.isPlaying = type === "play";
     }
-    socket.to(roomId).emit("sync-video", { type, currentTime });
+    if (payload.playbackRate !== undefined) room.state.playbackRate = payload.playbackRate;
+    io.to(roomId).emit("sync-video", {
+      ...getPlaybackState(room.state, roomId, room.generation, room.state.updatedAt),
+      type,
+      commandSocketId: socket.id,
+      commandSequence: payload.sequence,
+    });
   });
 }
 
