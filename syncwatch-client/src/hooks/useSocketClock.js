@@ -39,7 +39,7 @@ export function useSocketClock(socketRef) {
       }
 
       timerRef.current = setTimeout(() => finish(null), 2000);
-      socket.emit("clock-sync", { clientSentAt }, finish);
+      socket.timeout(2000).emit("clock-sync", { clientSentAt }, (error, response) => finish(error ? null : response));
     }
 
     probe();
