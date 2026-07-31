@@ -8,4 +8,15 @@ function createServerClock(wallNow = Date.now, monotonicNow = performance.now.bi
 
 const serverNow = createServerClock();
 
-module.exports = { createServerClock, serverNow };
+function registerClockHandlers(socket, { limitPlaybackSync }) {
+  socket.on("clock-sync", (payload, acknowledge) => {
+    const receivedAt = serverNow();
+    if (typeof acknowledge !== "function" || limitPlaybackSync(socket.user.id) ||
+      !payload || typeof payload !== "object" || Array.isArray(payload) ||
+      !Number.isFinite(payload.clientSentAt) || payload.clientSentAt < 0) return;
+
+    acknowledge({ clientSentAt: payload.clientSentAt, serverReceivedAt: receivedAt, serverSentAt: serverNow() });
+  });
+}
+
+module.exports = { createServerClock, serverNow, registerClockHandlers };

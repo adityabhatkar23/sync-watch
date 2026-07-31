@@ -3,6 +3,7 @@ const { createAuthMiddleware } = require("../middleware/auth");
 const { requireSocketOrigin } = require("../middleware/origin");
 const { createRoomManager } = require("./rooms");
 const { registerPlaybackHandlers } = require("./playback");
+const { registerClockHandlers } = require("./clock");
 
 function createSocketServer(server, { config, session, limits }) {
   const { clientOrigin } = config;
@@ -34,6 +35,7 @@ function createSocketServer(server, { config, session, limits }) {
 
     registerRoomHandlers(socket);
     registerPlaybackHandlers(socket, rooms, io);
+    registerClockHandlers(socket, limits);
 
     socket.on("disconnect", () => {
       clearTimeout(expirationTimer);

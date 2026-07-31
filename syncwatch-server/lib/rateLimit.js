@@ -27,6 +27,7 @@ function createRateLimits() {
     limitRoomCreation: createRateLimit(10, 60 * 1000),
     limitRoomJoin: createRateLimit(60, 60 * 1000),
     limitSocketEvents: createRateLimit(120, 1000),
+    limitPlaybackSync: createRateLimit(12, 1000),
   };
 }
 

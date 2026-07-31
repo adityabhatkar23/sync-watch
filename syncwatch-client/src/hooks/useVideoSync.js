@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSocketConnection } from "./useSocketConnection";
 import { usePlaybackSync } from "./usePlaybackSync";
+import { useSocketClock } from "./useSocketClock";
 
 export const useVideoSync = () => {
   const { socketRef, connectSocket, disconnectSocket } = useSocketConnection();
+  const { startClockSync, stopClockSync } = useSocketClock(socketRef);
   const activeRoomRef = useRef("");
 
   const [roomId, setRoomId] = useState(() => {
@@ -38,6 +40,7 @@ export const useVideoSync = () => {
     }
 
     function onDisconnect() {
+      stopClockSync();
       setIsHost(false);
     }
 
@@ -46,6 +49,7 @@ export const useVideoSync = () => {
     }
 
     function onRoomEstablished({ roomId }) {
+      startClockSync();
       activeRoomRef.current = roomId;
       setRoomId(roomId);
       setJoined(true);
@@ -61,6 +65,7 @@ export const useVideoSync = () => {
 
     function onRoomError({ message }) {
       activeRoomRef.current = "";
+      stopClockSync();
       resetPlayback();
       setJoined(false);
       setIsHost(false);
@@ -87,7 +92,7 @@ export const useVideoSync = () => {
       socket.off("room-created", onRoomEstablished);
       socket.off("room-error", onRoomError);
     };
-  }, [receiveVideoSync, resetPlayback, socketRef]);
+  }, [receiveVideoSync, resetPlayback, socketRef, startClockSync, stopClockSync]);
 
   const createRoom = () => {
     socketRef.current?.emit("create-room");
@@ -112,6 +117,7 @@ export const useVideoSync = () => {
     socket.emit("leave-room", { roomId });
 
     localStorage.removeItem("roomId");
+    stopClockSync();
     resetPlayback();
     activeRoomRef.current = "";
 
