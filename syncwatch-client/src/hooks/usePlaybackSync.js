@@ -1,9 +1,14 @@
 import { useCallback, useRef, useState } from "react";
+import { expectedPlaybackTime, newerPlaybackState, validPlaybackState } from "../lib/playbackSync";
 
-export function usePlaybackSync(socketRef, roomId, isHost) {
+export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNow, estimateRef }) {
   const videoRef = useRef(null);
   const syncingRef = useRef({});
   const pendingSyncRef = useRef(null);
+  const authoritativeRef = useRef(null);
+  const sessionRef = useRef({ accepting: true, roomId: "", generation: null, hostEpoch: 0 });
+  const commandRef = useRef({ sequence: 0, pending: false });
+  const syncDiagnostics = useRef({ rtt: null, clockOffset: null, drift: null, mode: "idle", hardSeeks: 0, revision: null });
   const [playbackError, setPlaybackError] = useState("");
 
   const onVideoReady = useCallback(() => {
@@ -12,15 +17,23 @@ export function usePlaybackSync(socketRef, roomId, isHost) {
     if (!video || video.readyState === 0 || !state) return;
     setPlaybackError("");
 
-    const currentTime = state.currentTime +
-      (state.isPlaying ? (Date.now() - state.receivedAt) / 1000 : 0);
-    const targetTime = Number.isFinite(video.duration)
-      ? Math.min(currentTime, video.duration)
-      : currentTime;
-
-    if (Math.abs(video.currentTime - targetTime) > 0.5) {
+    const targetTime = expectedPlaybackTime(state, serverNow(), clientNow(), video.duration);
+    const drift = targetTime - video.currentTime;
+    Object.assign(syncDiagnostics.current, {
+      rtt: estimateRef.current?.rtt ?? null,
+      clockOffset: estimateRef.current?.offset ?? null,
+      drift,
+      revision: state.revision ?? null,
+    });
+    if (Math.abs(drift) > (state.type === "seek" && state.generation ? 0.03 : 0.5) && !video.seeking) {
       syncingRef.current.seek = targetTime;
       video.currentTime = targetTime;
+      syncDiagnostics.current.hardSeeks++;
+    }
+    const nominalRate = state.playbackRate || 1;
+    if (video.playbackRate !== nominalRate) {
+      syncingRef.current.rate = nominalRate;
+      video.playbackRate = nominalRate;
     }
 
     if (state.isPlaying === true && video.paused) {
@@ -39,16 +52,36 @@ export function usePlaybackSync(socketRef, roomId, isHost) {
       if (!video.paused) syncingRef.current.pause = true;
       video.pause();
     }
-  }, []);
+  }, [socketRef, clientNow, serverNow, estimateRef]);
 
-  const receiveVideoSync = useCallback(({ type, currentTime }) => {
+  const receiveVideoSync = useCallback((payload) => {
+    if (!validPlaybackState(payload) || !sessionRef.current.accepting) return;
+    const session = sessionRef.current;
+    if (payload.generation) {
+      if ((session.roomId && session.roomId !== payload.roomId) ||
+        (session.generation && session.generation !== payload.generation) ||
+        payload.hostEpoch < session.hostEpoch || !newerPlaybackState(authoritativeRef.current, payload)) return;
+      const now = serverNow();
+      if (now !== null && payload.updatedAt > now + 5000) return;
+      session.roomId = payload.roomId;
+      session.generation = payload.generation;
+      session.hostEpoch = payload.hostEpoch;
+      authoritativeRef.current = payload;
+      if (payload.commandSocketId === socketRef.current?.id) {
+        if (payload.commandSequence < commandRef.current.sequence) return;
+        commandRef.current.pending = false;
+      } else if (commandRef.current.pending) {
+        return;
+      }
+    } else if (session.generation) return;
+
     pendingSyncRef.current = {
-      currentTime,
-      isPlaying: type === "seek" ? pendingSyncRef.current?.isPlaying : type === "play",
-      receivedAt: Date.now(),
+      ...payload,
+      isPlaying: payload.isPlaying ?? (payload.type === "seek" ? pendingSyncRef.current?.isPlaying : payload.type === "play"),
+      receivedAt: clientNow(),
     };
     onVideoReady();
-  }, [onVideoReady]);
+  }, [onVideoReady, socketRef, serverNow, clientNow]);
 
   const emitVideoEvent = useCallback((type) => {
     const socket = socketRef.current;
@@ -64,27 +97,59 @@ export function usePlaybackSync(socketRef, roomId, isHost) {
     }
 
     if (!socket?.connected || !isHost || !roomId) return;
-
+    const session = sessionRef.current;
+    if (!session.accepting) return;
+    const command = commandRef.current;
+    command.sequence++;
+    command.pending = true;
     pendingSyncRef.current = {
       currentTime: video.currentTime,
       isPlaying: !video.paused,
-      receivedAt: Date.now(),
+      playbackRate: video.playbackRate,
+      receivedAt: clientNow(),
     };
-    socket.emit("video-event", { roomId, type, currentTime: video.currentTime });
-  }, [socketRef, roomId, isHost]);
+    socket.emit("video-event", {
+      roomId, type, currentTime: video.currentTime, playbackRate: video.playbackRate,
+      ...(session.generation ? { generation: session.generation, hostEpoch: session.hostEpoch, sequence: command.sequence } : {}),
+    });
+  }, [socketRef, roomId, isHost, clientNow]);
 
   const resetPlayback = useCallback(() => {
+    const video = videoRef.current;
+    const nominalRate = pendingSyncRef.current?.playbackRate || 1;
+    if (video && video.playbackRate !== nominalRate) video.playbackRate = nominalRate;
     pendingSyncRef.current = null;
+    authoritativeRef.current = null;
     syncingRef.current = {};
+    commandRef.current = { sequence: 0, pending: false };
+    sessionRef.current = { accepting: false, roomId: "", generation: null, hostEpoch: 0 };
+    Object.assign(syncDiagnostics.current, { drift: null, mode: "idle", revision: null });
     setPlaybackError("");
+  }, []);
+
+  const preparePlayback = useCallback((nextRoomId = "") => {
+    resetPlayback();
+    sessionRef.current = { accepting: true, roomId: nextRoomId, generation: null, hostEpoch: 0 };
+  }, [resetPlayback]);
+
+  const receiveHostInfo = useCallback(({ generation, hostEpoch }) => {
+    const session = sessionRef.current;
+    if (session.generation && generation !== session.generation) return;
+    if (Number.isSafeInteger(hostEpoch) && hostEpoch > session.hostEpoch) {
+      session.hostEpoch = hostEpoch;
+      commandRef.current.pending = false;
+    }
   }, []);
 
   return {
     videoRef,
     playbackError,
+    syncDiagnostics,
     onVideoReady,
     receiveVideoSync,
     emitVideoEvent,
     resetPlayback,
+    preparePlayback,
+    receiveHostInfo,
   };
 }

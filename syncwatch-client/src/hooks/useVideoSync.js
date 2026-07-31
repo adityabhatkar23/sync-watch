@@ -5,7 +5,7 @@ import { useSocketClock } from "./useSocketClock";
 
 export const useVideoSync = () => {
   const { socketRef, connectSocket, disconnectSocket } = useSocketConnection();
-  const { startClockSync, stopClockSync } = useSocketClock(socketRef);
+  const { startClockSync, stopClockSync, clientNow, serverNow, estimateRef } = useSocketClock(socketRef);
   const activeRoomRef = useRef("");
 
   const [roomId, setRoomId] = useState(() => {
@@ -27,7 +27,10 @@ export const useVideoSync = () => {
     receiveVideoSync,
     emitVideoEvent,
     resetPlayback,
-  } = usePlaybackSync(socketRef, roomId, isHost);
+    preparePlayback,
+    receiveHostInfo,
+    syncDiagnostics,
+  } = usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNow, estimateRef });
 
   useEffect(() => {
     const socket = socketRef.current;
@@ -35,17 +38,20 @@ export const useVideoSync = () => {
 
     function onConnect() {
       if (activeRoomRef.current) {
+        preparePlayback(activeRoomRef.current);
         socket.emit("join-room", { roomId: activeRoomRef.current });
       }
     }
 
     function onDisconnect() {
       stopClockSync();
+      resetPlayback();
       setIsHost(false);
     }
 
-    function onHostInfo({ isHost }) {
-      setIsHost(isHost);
+    function onHostInfo(info) {
+      receiveHostInfo(info);
+      setIsHost(info.isHost);
     }
 
     function onRoomEstablished({ roomId }) {
@@ -92,9 +98,11 @@ export const useVideoSync = () => {
       socket.off("room-created", onRoomEstablished);
       socket.off("room-error", onRoomError);
     };
-  }, [receiveVideoSync, resetPlayback, socketRef, startClockSync, stopClockSync]);
+  }, [receiveVideoSync, receiveHostInfo, resetPlayback, preparePlayback, socketRef, startClockSync, stopClockSync]);
 
   const createRoom = () => {
+    stopClockSync();
+    preparePlayback();
     socketRef.current?.emit("create-room");
   };
 
@@ -106,10 +114,12 @@ export const useVideoSync = () => {
       return;
     }
 
+    stopClockSync();
+    preparePlayback(id.trim());
     socket.emit("join-room", {
       roomId: id.trim(),
     });
-  }, [socketRef]);
+  }, [socketRef, preparePlayback, stopClockSync]);
 
   const leaveRoom = () => {
     const socket = socketRef.current;
@@ -139,6 +149,7 @@ export const useVideoSync = () => {
     joined,
     isHost,
     playbackError,
+    syncDiagnostics,
     joinRoom,
     leaveRoom,
     emitVideoEvent,
