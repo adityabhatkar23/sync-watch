@@ -25,7 +25,13 @@ export const VideoPlayer = ({ videoRef, roomId, isHost, playbackError, onLeave, 
         className="md:h-[500px] w-full max-w-4xl rounded-2xl"
         ref={videoRef}
         controls
-        onLoadedMetadata={onReady}
+        onLoadedMetadata={() => onReady("metadata")}
+        onCanPlay={() => onReady("canplay")}
+        onPlaying={() => onReady("playing")}
+        onWaiting={() => onReady("waiting")}
+        onStalled={() => onReady("stalled")}
+        onEmptied={() => onReady("emptied")}
+        onError={() => onReady("error")}
         onPlay={() => onEvent("play")}
         onPause={() => onEvent("pause")}
         onSeeked={() => onEvent("seek")}
