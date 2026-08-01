@@ -29,6 +29,7 @@ export const VideoPlayer = ({ videoRef, roomId, isHost, playbackError, onLeave, 
         onPlay={() => onEvent("play")}
         onPause={() => onEvent("pause")}
         onSeeked={() => onEvent("seek")}
+        onRateChange={() => onEvent("rate")}
       />
     </div>
   );

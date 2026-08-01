@@ -27,3 +27,18 @@ export function expectedPlaybackTime(state, estimatedServerNow, clientNow, durat
   const target = state.currentTime + (state.isPlaying ? Math.max(0, elapsed) * (state.playbackRate || 1) : 0);
   return Math.max(0, Number.isFinite(duration) ? Math.min(target, duration) : target);
 }
+
+export const driftThresholds = { tolerance: 0.1, settled: 0.06, seek: 0.75, maxRateAdjustment: 0.05 };
+
+export function playbackCorrection({ drift, mode, isPlaying, nominalRate, ready, buffering, seeking, force }, thresholds = driftThresholds) {
+  if (!ready || buffering || seeking) return { mode: "waiting", rate: nominalRate, seek: false };
+  const magnitude = Math.abs(drift);
+  if (((force || !isPlaying) && magnitude > 0.03) || magnitude > thresholds.seek) {
+    return { mode: "seek", rate: nominalRate, seek: true };
+  }
+  if (!isPlaying || magnitude <= (mode === "rate" ? thresholds.settled : thresholds.tolerance)) {
+    return { mode: "idle", rate: nominalRate, seek: false };
+  }
+  const adjustment = Math.sign(drift) * Math.min(thresholds.maxRateAdjustment, Math.max(0.01, magnitude * 0.2));
+  return { mode: "rate", rate: nominalRate * (1 + adjustment), seek: false };
+}

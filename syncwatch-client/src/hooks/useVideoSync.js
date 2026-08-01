@@ -30,6 +30,7 @@ export const useVideoSync = () => {
     preparePlayback,
     receiveHostInfo,
     syncDiagnostics,
+    startPlaybackSync,
   } = usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNow, estimateRef });
 
   useEffect(() => {
@@ -56,6 +57,7 @@ export const useVideoSync = () => {
 
     function onRoomEstablished({ roomId }) {
       startClockSync();
+      startPlaybackSync();
       activeRoomRef.current = roomId;
       setRoomId(roomId);
       setJoined(true);
@@ -98,7 +100,7 @@ export const useVideoSync = () => {
       socket.off("room-created", onRoomEstablished);
       socket.off("room-error", onRoomError);
     };
-  }, [receiveVideoSync, receiveHostInfo, resetPlayback, preparePlayback, socketRef, startClockSync, stopClockSync]);
+  }, [receiveVideoSync, receiveHostInfo, resetPlayback, preparePlayback, startPlaybackSync, socketRef, startClockSync, stopClockSync]);
 
   const createRoom = () => {
     stopClockSync();
