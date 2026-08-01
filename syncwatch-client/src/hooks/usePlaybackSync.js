@@ -71,6 +71,10 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
       force: correctionRef.current.force,
     }) : { mode: "idle", rate: nominalRate, seek: Math.abs(drift) > 0.5 && !video.seeking };
     syncDiagnostics.current.mode = correction.mode;
+    if (video.playbackRate !== correction.rate) {
+      syncingRef.current.rate = correction.rate;
+      video.playbackRate = correction.rate;
+    }
     if (correction.seek && (correctionRef.current.force || clientNow() - correctionRef.current.lastSeekAt >= 1000)) {
       syncingRef.current.seek = targetTime;
       try {
@@ -87,10 +91,6 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
       correctionRef.current.lastSeekAt = clientNow();
     }
     if (Math.abs(drift) <= 0.03) correctionRef.current.force = false;
-    if (video.playbackRate !== correction.rate) {
-      syncingRef.current.rate = correction.rate;
-      video.playbackRate = correction.rate;
-    }
 
     const atEnd = Number.isFinite(video.duration) && targetTime >= video.duration;
     if (state.isPlaying === true && video.paused && !atEnd && !correctionRef.current.playBlocked) {
