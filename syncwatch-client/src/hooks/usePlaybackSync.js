@@ -24,6 +24,7 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
     const state = pendingSyncRef.current;
     if (!video) return;
     mediaRef.current = video;
+    if (periodic === "stalled" && video.readyState >= 3) return;
     if (["waiting", "stalled", "emptied", "error"].includes(periodic)) {
       bufferingRef.current = true;
       if (video.playbackRate !== nominalRateRef.current) {
