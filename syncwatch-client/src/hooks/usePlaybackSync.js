@@ -43,8 +43,10 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
     if (["metadata", "canplay"].includes(periodic)) correctionRef.current.seekBlocked = false;
     if (video.readyState === 0 || !state || bufferingRef.current) return;
     if (correctionRef.current.seekBlocked) return;
-    if (periodic !== true) {
+    if (periodic === false || periodic === "metadata" || periodic === "playing") {
       correctionRef.current.playBlocked = false;
+      setPlaybackError("");
+    } else if (periodic === "canplay" && !correctionRef.current.playBlocked) {
       setPlaybackError("");
     }
     if (commandRef.current.pending) return;
