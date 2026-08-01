@@ -1,7 +1,13 @@
 import Navbar from "./NavBar";
+import { MediaSettings } from "./MediaSettings";
+import { useSubtitles } from "../hooks/useSubtitles";
+import { useRef } from "react";
+import { Maximize } from "lucide-react";
 
 
 export const VideoPlayer = ({ videoRef, roomId, isHost, playbackError, onLeave, onEvent, onReady }) => {
+  const subtitles = useSubtitles(videoRef);
+  const playerRef = useRef(null);
   const handleFileChange = (e) => {
     const file = e.target.files[0];
     if (file && videoRef.current) {
@@ -21,10 +27,14 @@ export const VideoPlayer = ({ videoRef, roomId, isHost, playbackError, onLeave, 
           {playbackError}
         </p>
       )}
+      <style>{`.syncwatch-video::cue { font-size: ${subtitles.settings.size}%; color: ${subtitles.settings.color}; background-color: rgba(0, 0, 0, ${subtitles.settings.opacity / 100}); }`}</style>
+      <div ref={playerRef} className="syncwatch-player relative w-full max-w-4xl bg-black rounded-2xl">
       <video
-        className="md:h-[500px] w-full max-w-4xl rounded-2xl"
+        className="syncwatch-video md:h-[500px] w-full rounded-2xl"
         ref={videoRef}
         controls
+        controlsList="nofullscreen"
+        playsInline
         onLoadedMetadata={() => onReady("metadata")}
         onCanPlay={() => onReady("canplay")}
         onPlaying={() => onReady("playing")}
@@ -37,6 +47,13 @@ export const VideoPlayer = ({ videoRef, roomId, isHost, playbackError, onLeave, 
         onSeeked={() => onEvent("seek")}
         onRateChange={() => onEvent("rate")}
       />
+      <button type="button" aria-label="Fullscreen" className="absolute top-3 right-3 bg-near-black/70 text-accent-white p-2 rounded focus-visible:outline-2 focus-visible:outline-ice-blue"
+        onClick={() => {
+          const action = document.fullscreenElement ? document.exitFullscreen() : playerRef.current.requestFullscreen?.();
+          action?.catch(() => subtitles.setError("Fullscreen is unavailable in this browser."));
+        }}><Maximize size={18} /></button>
+      </div>
+      <MediaSettings subtitles={subtitles} />
     </div>
   );
 };
