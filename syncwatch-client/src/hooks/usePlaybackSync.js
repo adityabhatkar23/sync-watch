@@ -7,11 +7,12 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
   const pendingSyncRef = useRef(null);
   const authoritativeRef = useRef(null);
   const sessionRef = useRef({ accepting: true, roomId: "", generation: null, hostEpoch: 0 });
-  const commandRef = useRef({ sequence: 0, pending: false });
+  const commandRef = useRef({ sequence: 0, pending: false, sentAt: 0 });
   const correctionRef = useRef({ force: false, lastSeekAt: -Infinity, playBlocked: false });
   const timerRef = useRef(null);
   const mediaRef = useRef(null);
   const nominalRateRef = useRef(1);
+  const lastRequestRef = useRef(0);
   const syncDiagnostics = useRef({ rtt: null, clockOffset: null, drift: null, mode: "idle", hardSeeks: 0, revision: null });
   const [playbackError, setPlaybackError] = useState("");
 
@@ -94,7 +95,8 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
       authoritativeRef.current = payload;
       correctionRef.current.force ||= !previous || (payload.revision > previous.revision && payload.type === "seek");
       if (payload.commandSocketId === socketRef.current?.id) {
-        if (payload.commandSequence < commandRef.current.sequence) return;
+        if (payload.commandSequence < commandRef.current.sequence &&
+          (!payload.reconciliation || clientNow() - commandRef.current.sentAt < 3000)) return;
         commandRef.current.pending = false;
       } else if (commandRef.current.pending) {
         return;
@@ -139,6 +141,7 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
     const command = commandRef.current;
     command.sequence++;
     command.pending = true;
+    command.sentAt = clientNow();
     pendingSyncRef.current = {
       currentTime: video.currentTime,
       isPlaying: !video.paused,
@@ -160,7 +163,7 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
     pendingSyncRef.current = null;
     authoritativeRef.current = null;
     syncingRef.current = {};
-    commandRef.current = { sequence: 0, pending: false };
+    commandRef.current = { sequence: 0, pending: false, sentAt: 0 };
     correctionRef.current = { force: false, lastSeekAt: -Infinity, playBlocked: false };
     sessionRef.current = { accepting: false, roomId: "", generation: null, hostEpoch: 0 };
     Object.assign(syncDiagnostics.current, { drift: null, mode: "idle", revision: null });
@@ -172,10 +175,17 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
     function tick() {
       if (!socketRef.current?.connected || !sessionRef.current.accepting) return;
       onVideoReady(true);
+      const session = sessionRef.current;
+      const now = clientNow();
+      if (session.generation && now - lastRequestRef.current >= 5000) {
+        lastRequestRef.current = now;
+        socketRef.current.emit("sync-request", { roomId: session.roomId, generation: session.generation });
+      }
       timerRef.current = setTimeout(tick, 250);
     }
+    lastRequestRef.current = clientNow();
     timerRef.current = setTimeout(tick, 250);
-  }, [socketRef, onVideoReady]);
+  }, [socketRef, onVideoReady, clientNow]);
 
   useEffect(() => () => {
     clearTimeout(timerRef.current);

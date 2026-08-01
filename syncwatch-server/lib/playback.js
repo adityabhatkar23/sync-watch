@@ -18,6 +18,23 @@ function getPlaybackState(state, roomId, generation, now = serverNow()) {
 }
 
 function registerPlaybackHandlers(socket, rooms, io) {
+  let lastSnapshotAt = -Infinity;
+  socket.on("sync-request", (payload) => {
+    const { roomId, generation } = payload || {};
+    if (!isValidRoomId(roomId) || typeof generation !== "string") return;
+    const room = rooms[roomId];
+    if (!room || room.generation !== generation || room.users[socket.id] !== socket.user.id) return;
+    const now = serverNow();
+    if (now - lastSnapshotAt < 1000) return;
+    lastSnapshotAt = now;
+    socket.emit("sync-video", {
+      ...getPlaybackState(room.state, roomId, room.generation, now),
+      commandSocketId: socket.id,
+      commandSequence: room.commandSequences[socket.id] || 0,
+      reconciliation: true,
+    });
+  });
+
   socket.on("video-event", (payload) => {
     const { roomId, type, currentTime } = payload || {};
     if (
