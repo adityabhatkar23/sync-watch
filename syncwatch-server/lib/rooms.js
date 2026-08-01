@@ -33,7 +33,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
       room.state.revision++;
 
       for (const [socketId, memberUserId] of remaining) {
-        io.to(socketId).emit("host-info", { isHost: memberUserId === newHostUserId, hostEpoch: room.state.hostEpoch, generation: room.generation });
+        io.to(socketId).emit("host-info", { isHost: memberUserId === newHostUserId, hostEpoch: room.state.hostEpoch, generation: room.generation, roomId });
       }
       io.to(roomId).emit("sync-video", getPlaybackState(room.state, roomId, room.generation, room.state.updatedAt));
       console.log(`[host-changed] room ${roomId} → new host ${newHostUserId}`);
@@ -70,7 +70,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
         state: { currentTime: 0, isPlaying: false, playbackRate: 1, updatedAt: serverNow(), revision: 0, hostEpoch: 0 },
       };
 
-      socket.emit("host-info", { isHost: true, hostEpoch: 0, generation: rooms[roomId].generation });
+      socket.emit("host-info", { isHost: true, hostEpoch: 0, generation: rooms[roomId].generation, roomId });
       socket.emit("sync-video", getPlaybackState(rooms[roomId].state, roomId, rooms[roomId].generation));
       socket.emit("room-created", { roomId, generation: rooms[roomId].generation, hostEpoch: 0 });
     });
@@ -96,7 +96,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
       rooms[roomId].users[socket.id] = userId;
 
       const isHost = rooms[roomId].hostUserId === userId;
-      socket.emit("host-info", { isHost, hostEpoch: rooms[roomId].state.hostEpoch, generation: rooms[roomId].generation });
+      socket.emit("host-info", { isHost, hostEpoch: rooms[roomId].state.hostEpoch, generation: rooms[roomId].generation, roomId });
 
       socket.emit("sync-video", getPlaybackState(rooms[roomId].state, roomId, rooms[roomId].generation));
       socket.emit("room-created", { roomId, generation: rooms[roomId].generation, hostEpoch: rooms[roomId].state.hostEpoch });

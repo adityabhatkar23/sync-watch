@@ -6,7 +6,8 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
   const syncingRef = useRef({});
   const pendingSyncRef = useRef(null);
   const authoritativeRef = useRef(null);
-  const sessionRef = useRef({ accepting: true, roomId: "", generation: null, hostEpoch: 0 });
+  const sessionRef = useRef({ accepting: true, roomId: "", generation: null, hostEpoch: 0, awaiting: false });
+  const obsoleteGenerationsRef = useRef([]);
   const commandRef = useRef({ sequence: 0, pending: false, sentAt: 0 });
   const correctionRef = useRef({ force: false, lastSeekAt: -Infinity, playBlocked: false });
   const bufferingRef = useRef(false);
@@ -104,7 +105,8 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
     if (!validPlaybackState(payload) || !sessionRef.current.accepting) return;
     const session = sessionRef.current;
     if (payload.generation) {
-      if ((session.roomId && session.roomId !== payload.roomId) ||
+      if (session.awaiting || obsoleteGenerationsRef.current.includes(payload.generation) ||
+        (session.roomId && session.roomId !== payload.roomId) ||
         (session.generation && session.generation !== payload.generation) ||
         payload.hostEpoch < session.hostEpoch || !newerPlaybackState(authoritativeRef.current, payload)) return;
       const now = serverNow();
@@ -156,7 +158,7 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
 
     if (!socket?.connected || !isHost || !roomId) return;
     const session = sessionRef.current;
-    if (!session.accepting) return;
+    if (!session.accepting || session.awaiting || (session.roomId && session.roomId !== roomId)) return;
     if (type === "rate") nominalRateRef.current = video.playbackRate;
     else if (video.playbackRate !== nominalRateRef.current) {
       syncingRef.current.rate = nominalRateRef.current;
@@ -191,7 +193,9 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
     correctionRef.current = { force: false, lastSeekAt: -Infinity, playBlocked: false };
     bufferingRef.current = false;
     playAttemptRef.current++;
-    sessionRef.current = { accepting: false, roomId: "", generation: null, hostEpoch: 0 };
+    const generation = sessionRef.current.generation;
+    if (generation) obsoleteGenerationsRef.current = [...obsoleteGenerationsRef.current, generation].slice(-8);
+    sessionRef.current = { accepting: false, roomId: "", generation: null, hostEpoch: 0, awaiting: false };
     Object.assign(syncDiagnostics.current, { drift: null, mode: "idle", revision: null });
     setPlaybackError("");
   }, []);
@@ -222,16 +226,36 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
 
   const preparePlayback = useCallback((nextRoomId = "") => {
     resetPlayback();
-    sessionRef.current = { accepting: true, roomId: nextRoomId, generation: null, hostEpoch: 0 };
+    sessionRef.current = { accepting: true, roomId: nextRoomId, generation: null, hostEpoch: 0, awaiting: true };
   }, [resetPlayback]);
 
-  const receiveHostInfo = useCallback(({ generation, hostEpoch }) => {
+  const receiveHostInfo = useCallback(({ generation, hostEpoch, roomId }) => {
     const session = sessionRef.current;
-    if (session.generation && generation !== session.generation) return;
+    if (!session.accepting || (roomId && session.roomId && roomId !== session.roomId)) return false;
+    if (session.generation && generation !== session.generation) return false;
+    if (session.awaiting && !session.roomId && obsoleteGenerationsRef.current.includes(generation)) return false;
+    if (generation && !session.generation) {
+      session.generation = generation;
+      if (roomId) session.roomId = roomId;
+      obsoleteGenerationsRef.current = obsoleteGenerationsRef.current.filter((value) => value !== generation);
+    }
+    session.awaiting = false;
+    if (hostEpoch < session.hostEpoch) return false;
     if (Number.isSafeInteger(hostEpoch) && hostEpoch > session.hostEpoch) {
       session.hostEpoch = hostEpoch;
       commandRef.current.pending = false;
     }
+    return true;
+  }, []);
+
+  const establishPlayback = useCallback(({ roomId, generation }) => {
+    const session = sessionRef.current;
+    if (!session.accepting || (session.roomId && session.roomId !== roomId) ||
+      (generation && session.generation !== generation)) return false;
+    session.roomId = roomId;
+    session.awaiting = false;
+    obsoleteGenerationsRef.current = obsoleteGenerationsRef.current.filter((value) => value !== generation);
+    return true;
   }, []);
 
   return {
@@ -245,5 +269,6 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
     preparePlayback,
     receiveHostInfo,
     startPlaybackSync,
+    establishPlayback,
   };
 }
