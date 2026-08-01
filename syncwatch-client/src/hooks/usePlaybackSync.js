@@ -142,7 +142,7 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
     const video = videoRef.current;
 
     if (type === "play") {
-      correctionRef.current.playBlocked = false;
+      correctionRef.current.playBlocked = Boolean(video?.paused);
       setPlaybackError("");
     }
     if (!video) return;
