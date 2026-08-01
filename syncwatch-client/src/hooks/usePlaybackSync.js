@@ -9,7 +9,7 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
   const sessionRef = useRef({ accepting: true, roomId: "", generation: null, hostEpoch: 0, awaiting: false });
   const obsoleteGenerationsRef = useRef([]);
   const commandRef = useRef({ sequence: 0, pending: false, sentAt: 0 });
-  const correctionRef = useRef({ force: false, lastSeekAt: -Infinity, playBlocked: false });
+  const correctionRef = useRef({ force: false, lastSeekAt: -Infinity, playBlocked: false, seekBlocked: false });
   const bufferingRef = useRef(false);
   const playAttemptRef = useRef(0);
   const timerRef = useRef(null);
@@ -40,7 +40,9 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
       return;
     }
     if (["metadata", "canplay", "playing"].includes(periodic)) bufferingRef.current = false;
+    if (["metadata", "canplay"].includes(periodic)) correctionRef.current.seekBlocked = false;
     if (video.readyState === 0 || !state || bufferingRef.current) return;
+    if (correctionRef.current.seekBlocked) return;
     if (periodic !== true) {
       correctionRef.current.playBlocked = false;
       setPlaybackError("");
@@ -69,7 +71,15 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
     syncDiagnostics.current.mode = correction.mode;
     if (correction.seek && (correctionRef.current.force || clientNow() - correctionRef.current.lastSeekAt >= 1000)) {
       syncingRef.current.seek = targetTime;
-      video.currentTime = targetTime;
+      try {
+        video.currentTime = targetTime;
+      } catch {
+        delete syncingRef.current.seek;
+        correctionRef.current.seekBlocked = true;
+        syncDiagnostics.current.mode = "waiting";
+        setPlaybackError("Unable to seek this video. Check the media file and try again.");
+        return;
+      }
       syncDiagnostics.current.hardSeeks++;
       correctionRef.current.force = false;
       correctionRef.current.lastSeekAt = clientNow();
@@ -190,7 +200,7 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
     authoritativeRef.current = null;
     syncingRef.current = {};
     commandRef.current = { sequence: 0, pending: false, sentAt: 0 };
-    correctionRef.current = { force: false, lastSeekAt: -Infinity, playBlocked: false };
+    correctionRef.current = { force: false, lastSeekAt: -Infinity, playBlocked: false, seekBlocked: false };
     bufferingRef.current = false;
     playAttemptRef.current++;
     const generation = sessionRef.current.generation;
