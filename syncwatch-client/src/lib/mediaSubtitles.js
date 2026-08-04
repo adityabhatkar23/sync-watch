@@ -85,8 +85,17 @@ async function inspectMatroska(reader) {
   let entries = [];
   const clusters = [];
   let indexPromise;
-  const readIndex = (signal) => {
-    if (indexPromise) return indexPromise;
+  const readIndex = async (signal) => {
+    signal?.throwIfAborted();
+    if (indexPromise) {
+      try {
+        return await indexPromise;
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (error.name === "AbortError") return readIndex(signal);
+        throw error;
+      }
+    }
     indexPromise = (async () => {
       let position = segment.start;
       while (position < segment.end) {
