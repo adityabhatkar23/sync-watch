@@ -11,7 +11,7 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
   const commandRef = useRef({ sequence: 0, pending: false, sentAt: 0 });
   const correctionRef = useRef({ force: false, lastSeekAt: -Infinity, playBlocked: false, seekBlocked: false });
   const bufferingRef = useRef(false);
-  const changingMediaRef = useRef(false);
+  const changingMediaRef = useRef(null);
   const playAttemptRef = useRef(0);
   const timerRef = useRef(null);
   const mediaRef = useRef(null);
@@ -26,7 +26,7 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
     if (!video) return;
     mediaRef.current = video;
     if (periodic === "sourcechange") {
-      changingMediaRef.current = true;
+      changingMediaRef.current = video;
       playAttemptRef.current++;
       syncingRef.current = {};
       bufferingRef.current = true;
@@ -34,12 +34,12 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
       return;
     }
     if (periodic === "sourceready") {
-      changingMediaRef.current = false;
+      changingMediaRef.current = null;
       bufferingRef.current = false;
       correctionRef.current = { ...correctionRef.current, force: true, seekBlocked: false, playBlocked: false };
       setPlaybackError("");
     }
-    if (changingMediaRef.current) return;
+    if (changingMediaRef.current === video) return;
     if (periodic === "stalled" && video.readyState >= 3) return;
     if (["waiting", "stalled", "emptied", "error"].includes(periodic)) {
       bufferingRef.current = true;
@@ -169,7 +169,7 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
   const emitVideoEvent = useCallback((type) => {
     const socket = socketRef.current;
     const video = videoRef.current;
-    if (changingMediaRef.current) return;
+    if (changingMediaRef.current === video) return;
 
     if (type === "play") {
       correctionRef.current.playBlocked = Boolean(video?.paused);
