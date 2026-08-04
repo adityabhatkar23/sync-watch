@@ -18,8 +18,8 @@ class FileReader {
     if (this.operations % 1000 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
     if (size <= 512) {
       if (offset < this.offset || offset + size > this.offset + this.cache.length) {
-        this.offset = offset;
         this.cache = new Uint8Array(await this.file.slice(offset, Math.min(this.file.size, offset + 512)).arrayBuffer());
+        this.offset = offset;
       }
       return this.cache.subarray(offset - this.offset, offset - this.offset + size);
     }
