@@ -1,0 +1,165 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+
+export function useMediaTracks(videoRef, onReady) {
+  const [file, setFile] = useState(null);
+  const [tracks, setTracks] = useState([]);
+  const [selected, setSelected] = useState("");
+  const [loading, setLoading] = useState("");
+  const [error, setError] = useState("");
+  const sessionRef = useRef(null);
+  const operationRef = useRef(null);
+  const onReadyRef = useRef(onReady);
+
+  useEffect(() => { onReadyRef.current = onReady; }, [onReady]);
+
+  const selectAudio = useCallback(async (id, fallback = false) => {
+    const session = sessionRef.current;
+    const video = videoRef.current;
+    if (!session?.media || !video) return;
+    const track = session.media.tracks.find((track) => track.id === id);
+    if (track?.unsupported || (!track && !fallback)) return;
+    const nativeTracks = video.audioTracks;
+    if (!session.remux && nativeTracks?.length === session.media.tracks.length && track) {
+      const previous = Array.from(nativeTracks).map((track) => track.enabled);
+      try {
+        Array.from(nativeTracks).forEach((native, index) => { native.enabled = index === track.track.number - 1; });
+        if (Array.from(nativeTracks).filter((track) => track.enabled).length !== 1) throw new Error("Audio selection failed");
+        setSelected(id);
+        setError("");
+        return;
+      } catch {
+        Array.from(nativeTracks).forEach((track, index) => { track.enabled = previous[index]; });
+      }
+    }
+    const old = operationRef.current;
+    const snapshot = old?.snapshot || { time: video.currentTime, playing: !video.paused, rate: video.playbackRate, volume: video.volume, muted: video.muted };
+    old?.controller.abort();
+    const controller = new AbortController();
+    const operation = { controller, snapshot };
+    operationRef.current = operation;
+    onReadyRef.current("sourcechange");
+    video.pause();
+    setLoading(fallback ? "Preparing compatible playback…" : "Switching audio…");
+    setError("");
+    let playback;
+    const previousId = session.selected;
+    try {
+      const { createRemuxPlayback } = await import("../lib/mediaRemux");
+      controller.signal.throwIfAborted();
+      session.remux?.dispose();
+      session.remuxController?.abort();
+      session.remux = null;
+      session.remuxController = controller;
+      playback = createRemuxPlayback(video, session.media, track, snapshot.time, controller.signal, (err) => {
+        if (sessionRef.current === session && !controller.signal.aborted) setError(err.message);
+      });
+      session.remux = playback;
+      await playback.ready;
+      controller.signal.throwIfAborted();
+      video.volume = snapshot.volume;
+      video.muted = snapshot.muted;
+      video.playbackRate = snapshot.rate;
+      if (snapshot.playing) {
+        try { await video.play(); } catch (err) {
+          if (err.name === "NotAllowedError") setError("Playback was blocked by your browser. Press play to continue.");
+          else throw err;
+        }
+      }
+      controller.signal.throwIfAborted();
+      session.selected = id;
+      setSelected(id);
+    } catch (err) {
+      if (controller.signal.aborted || sessionRef.current !== session) return;
+      playback?.dispose();
+      session.remux = null;
+      setSelected(previousId || "");
+      setError(`${err.message} Choose another audio track or reload the media file.`);
+    } finally {
+      if (operationRef.current === operation && sessionRef.current === session) {
+        operationRef.current = null;
+        setLoading("");
+        onReadyRef.current("sourceready");
+      }
+    }
+  }, [videoRef]);
+
+  const loadFile = useCallback(async (nextFile) => {
+    if (!nextFile || !videoRef.current) return;
+    const previous = sessionRef.current;
+    operationRef.current?.controller.abort();
+    operationRef.current = null;
+    previous?.media?.input.dispose();
+    previous?.inspectionController?.abort();
+    previous?.remuxController?.abort();
+    previous?.remux?.dispose();
+    if (previous?.url) URL.revokeObjectURL(previous.url);
+    const session = { file: nextFile, url: URL.createObjectURL(nextFile), media: null, selected: "", remux: null, inspectionController: new AbortController() };
+    sessionRef.current = session;
+    setFile(nextFile);
+    setTracks([]);
+    setSelected("");
+    setError("");
+    setLoading("Detecting media tracks…");
+    onReadyRef.current("sourceready");
+    videoRef.current.src = session.url;
+    let timeout;
+    try {
+      const { inspectMedia } = await import("../lib/mediaTracks");
+      if (sessionRef.current !== session) return;
+      const inspection = inspectMedia(nextFile, session.inspectionController.signal);
+      const media = await Promise.race([inspection, new Promise((_, reject) => {
+        timeout = setTimeout(() => {
+          session.inspectionController.abort();
+          reject(new Error("Media track detection timed out."));
+        }, 15000);
+      })]);
+      if (sessionRef.current !== session) { media.input.dispose(); return; }
+      session.media = media;
+      const nativeTracks = videoRef.current.audioTracks;
+      if (nativeTracks?.length === media.tracks.length && videoRef.current.readyState >= 2) {
+        for (const track of media.tracks) {
+          const codec = await track.track.getCodecParameterString().catch(() => "");
+          if (codec && videoRef.current.canPlayType(`audio/mp4; codecs="${codec}"`)) track.unsupported = "";
+        }
+      }
+      setTracks(media.tracks);
+      const active = media.tracks.find((track) => track.default) || media.tracks[0];
+      session.selected = active?.id || "";
+      setSelected(session.selected);
+      if (videoRef.current.error || !videoRef.current.canPlayType(await media.input.getMimeType())) {
+        const playable = active?.format ? active : media.tracks.find((track) => track.format);
+        if (playable || media.silentFormat) {
+          setLoading("");
+          await selectAudio(playable?.id || "", true);
+          if (sessionRef.current === session && !playable && media.tracks.length) setError("No audio codec in this file is supported by this browser. Playing video without audio.");
+        } else setError("The video or audio codec in this file is unsupported by this browser.");
+      }
+    } catch (err) {
+      if (sessionRef.current === session) setError(`Unable to detect media tracks. ${err.message}`);
+    } finally {
+      clearTimeout(timeout);
+      if (sessionRef.current === session && !operationRef.current) setLoading("");
+    }
+  }, [videoRef, selectAudio]);
+
+  const recoverMedia = useCallback(() => {
+    const session = sessionRef.current;
+    if (!session?.media || session.remux || operationRef.current) return;
+    const track = session.media.tracks.find((track) => track.id === session.selected && track.format) || session.media.tracks.find((track) => track.format);
+    if (track || session.media.silentFormat) selectAudio(track?.id || "", true);
+  }, [selectAudio]);
+
+  useEffect(() => () => {
+    const session = sessionRef.current;
+    sessionRef.current = null;
+    operationRef.current?.controller.abort();
+    operationRef.current = null;
+    session?.media?.input.dispose();
+    session?.inspectionController?.abort();
+    session?.remuxController?.abort();
+    session?.remux?.dispose();
+    if (session?.url) URL.revokeObjectURL(session.url);
+  }, []);
+
+  return { file, tracks, selected, selectAudio, loading, error, loadFile, recoverMedia };
+}

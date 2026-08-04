@@ -1,18 +1,19 @@
 import Navbar from "./NavBar";
 import { MediaSettings } from "./MediaSettings";
 import { useSubtitles } from "../hooks/useSubtitles";
+import { useMediaTracks } from "../hooks/useMediaTracks";
 import { useRef } from "react";
 import { Maximize } from "lucide-react";
 
 
 export const VideoPlayer = ({ videoRef, roomId, isHost, playbackError, onLeave, onEvent, onReady }) => {
-  const subtitles = useSubtitles(videoRef);
+  const media = useMediaTracks(videoRef, onReady);
+  const subtitles = useSubtitles(videoRef, media.file);
   const playerRef = useRef(null);
   const handleFileChange = (e) => {
     const file = e.target.files[0];
-    if (file && videoRef.current) {
-      videoRef.current.src = URL.createObjectURL(file);
-    }
+    media.loadFile(file);
+    e.target.value = "";
   };
   return (
     <div className="flex- flex flex-col items-center p-4 min-h-screen w-screen bg-near-black">
@@ -41,7 +42,7 @@ export const VideoPlayer = ({ videoRef, roomId, isHost, playbackError, onLeave, 
         onWaiting={() => onReady("waiting")}
         onStalled={() => onReady("stalled")}
         onEmptied={() => onReady("emptied")}
-        onError={() => onReady("error")}
+        onError={() => { onReady("error"); media.recoverMedia(); }}
         onPlay={() => onEvent("play")}
         onPause={() => onEvent("pause")}
         onSeeked={() => onEvent("seek")}
@@ -53,7 +54,18 @@ export const VideoPlayer = ({ videoRef, roomId, isHost, playbackError, onLeave, 
           action?.catch(() => subtitles.setError("Fullscreen is unavailable in this browser."));
         }}><Maximize size={18} /></button>
       </div>
-      <MediaSettings subtitles={subtitles} />
+      {media.loading && <p role="status" className="text-ice-blue text-sm mt-3">{media.loading}</p>}
+      {media.error && <p role="alert" className="text-red-400 text-sm mt-3">{media.error}</p>}
+      <MediaSettings subtitles={subtitles} audio={media.file && (
+        <label className="flex flex-col gap-1 text-xs font-bold">
+          Audio track
+          <select aria-label="Audio track" value={media.selected} disabled={!media.tracks.length} onChange={(event) => media.selectAudio(event.target.value)}
+            className="bg-white border-2 border-black px-2 py-1 text-near-black text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ice-blue">
+            {!media.tracks.length && <option value="">No audio tracks detected</option>}
+            {media.tracks.map((track) => <option key={track.id} value={track.id} disabled={Boolean(track.unsupported)}>{track.label}{track.unsupported ? ` — ${track.unsupported}` : ""}</option>)}
+          </select>
+        </label>
+      )} />
     </div>
   );
 };

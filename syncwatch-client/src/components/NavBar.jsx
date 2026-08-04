@@ -76,7 +76,7 @@ const Navbar = ({ roomId, isHost, onLeave, onFileChange }) => {
             </span>
             <input
               type="file"
-              accept="video/*"
+              accept="video/*,.mkv,.mp4,.webm,.mov,.m4v"
               onChange={onFileChange}
               className="hidden"
             />
