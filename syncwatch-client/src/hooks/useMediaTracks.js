@@ -156,11 +156,13 @@ export function useMediaTracks(videoRef, onReady) {
           if (codec && videoRef.current.canPlayType(`audio/mp4; codecs="${codec}"`)) track.unsupported = "";
         }
       }
+      const mime = await media.input.getMimeType();
+      if (sessionRef.current !== session) return;
       setTracks(media.tracks);
       const active = media.tracks.find((track) => track.default) || media.tracks[0];
       session.selected = active?.id || "";
       setSelected(session.selected);
-      if (videoRef.current.error || !videoRef.current.canPlayType(await media.input.getMimeType())) {
+      if (videoRef.current.error || !videoRef.current.canPlayType(mime)) {
         const playable = active?.format ? active : media.tracks.find((track) => track.format);
         if (playable || media.silentFormat) {
           setLoading("");
