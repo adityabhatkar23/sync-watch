@@ -42,14 +42,34 @@ export function useMediaTracks(videoRef, onReady) {
     setLoading(fallback ? "Preparing compatible playback…" : "Switching audio…");
     setError("");
     let playback;
+    let restore;
     const previousId = session.selected;
     try {
-      const { createRemuxPlayback } = await import("../lib/mediaRemux");
+      const { createRemuxPlayback, waitForMedia } = await import("../lib/mediaRemux");
       controller.signal.throwIfAborted();
       session.remux?.dispose();
       session.remuxController?.abort();
       session.remux = null;
       session.remuxController = controller;
+      restore = async () => {
+        const previous = session.media.tracks.find((track) => track.id === previousId);
+        if (previous?.format || (!previous && session.media.silentFormat)) {
+          playback = createRemuxPlayback(video, session.media, previous, snapshot.time, controller.signal, (error) => {
+            if (!controller.signal.aborted) setError(error.message);
+          });
+          session.remux = playback;
+          await playback.ready;
+        } else {
+          await waitForMedia(video, "loadedmetadata", controller.signal, () => { video.src = session.url; });
+          if (snapshot.time > 0) await waitForMedia(video, "seeked", controller.signal, () => { video.currentTime = snapshot.time; });
+          if (video.readyState < 3) await waitForMedia(video, "canplay", controller.signal);
+        }
+        controller.signal.throwIfAborted();
+        video.volume = snapshot.volume;
+        video.muted = snapshot.muted;
+        video.playbackRate = snapshot.rate;
+        if (snapshot.playing) await video.play();
+      };
       playback = createRemuxPlayback(video, session.media, track, snapshot.time, controller.signal, (err) => {
         if (sessionRef.current === session && !controller.signal.aborted) setError(err.message);
       });
@@ -73,7 +93,21 @@ export function useMediaTracks(videoRef, onReady) {
       playback?.dispose();
       session.remux = null;
       setSelected(previousId || "");
-      setError(`${err.message} Choose another audio track or reload the media file.`);
+      let restored = false;
+      if (restore && !fallback) {
+        setLoading("Restoring previous audio…");
+        try {
+          await restore();
+          restored = true;
+        } catch {
+          playback?.dispose();
+          session.remux = null;
+        }
+      }
+      if (!controller.signal.aborted && sessionRef.current === session) {
+        setError(restored ? `Unable to switch audio. ${err.message} Your previous audio track was restored.`
+          : `${err.message} Choose another audio track or reload the media file.`);
+      }
     } finally {
       if (operationRef.current === operation && sessionRef.current === session) {
         operationRef.current = null;
