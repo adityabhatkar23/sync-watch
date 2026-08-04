@@ -84,9 +84,10 @@ export function createRemuxPlayback(video, media, audio, startTime, signal, onEr
     if (disposed) throw new DOMException("Media loading cancelled", "AbortError");
     await waitForMedia(source, "sourceopen", signal, () => { video.src = url; });
     buffer = source.addSourceBuffer(segment.mime);
-    const metadata = waitForMedia(video, "loadedmetadata", signal);
-    await append(segment.data);
-    await metadata;
+    await Promise.all([
+      waitForMedia(video, "loadedmetadata", signal),
+      append(segment.data),
+    ]);
     if (Number.isFinite(media.duration) && media.duration > 0) source.duration = media.duration;
     nextStart = segment.end;
     finished = segment.done;
