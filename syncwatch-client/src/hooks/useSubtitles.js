@@ -50,10 +50,11 @@ export function useSubtitles(videoRef, file) {
 
   useEffect(() => {
     if (!file) return undefined;
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     import("../lib/mediaSubtitles").then(async ({ inspectEmbeddedSubtitles }) => {
-      const embeddedTracks = await inspectEmbeddedSubtitles(file);
-      if (cancelled) return;
+      const embeddedTracks = await inspectEmbeddedSubtitles(file, signal);
+      if (signal.aborted) return;
       setTracks((previous) => [...previous.filter((track) => track.source === "external"), ...embeddedTracks.map((track) => ({ ...track, file }))]);
       setEmbedded(null);
       setSelected((previous) => {
@@ -61,41 +62,41 @@ export function useSubtitles(videoRef, file) {
         return embeddedTracks.find((track) => !track.unsupported && track.forced)?.id ||
           embeddedTracks.find((track) => !track.unsupported && track.default)?.id || "";
       });
-    }).catch(() => {
-      if (!cancelled) {
+    }).catch((err) => {
+      if (!signal.aborted) {
         setTracks((previous) => previous.filter((track) => track.source === "external"));
         setSelected((previous) => previous.startsWith("embedded-") ? "" : previous);
-        setError("Embedded subtitles could not be read from this file. You can still load external subtitles.");
+        setError(`Unable to inspect embedded subtitles. ${err.message} Try an external subtitle file.`);
       }
     });
-    return () => { cancelled = true; };
+    return () => controller.abort();
   }, [file]);
 
   useEffect(() => {
     if (!selectedTrack?.load || selectedTrack.unsupported) return undefined;
-    let cancelled = false;
     const controller = new AbortController();
+    const { signal } = controller;
+    const video = videoRef.current;
+    const getTime = () => Math.max(0, video.currentTime - delayRef.current);
     setLoadingEmbedded(selectedTrack.id);
+    setError("");
     const load = async () => {
       try {
-        // Keep the bounded track data stable so seeks reuse native cues or the ASS renderer.
-        const data = await selectedTrack.load(0, Infinity, controller.signal);
-        if (cancelled) return;
+        const data = await selectedTrack.load(0, Infinity, signal, getTime);
+        if (signal.aborted) return;
         setEmbedded({ id: selectedTrack.id, data });
-        setError("");
       } catch (err) {
-        if (cancelled) return;
-        setError(`Unable to load embedded subtitles. ${err.message}`);
+        if (!signal.aborted) setError(`Unable to load embedded subtitles. ${err.message} Try another track or an external file.`);
       } finally {
-        if (!cancelled) setLoadingEmbedded("");
+        if (!signal.aborted) setLoadingEmbedded("");
       }
     };
     load();
     return () => {
-      cancelled = true;
       controller.abort();
+      setEmbedded(null);
     };
-  }, [selectedTrack]);
+  }, [selectedTrack, videoRef]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -103,7 +104,8 @@ export function useSubtitles(videoRef, file) {
     if (!textTrackRef.current || textTrackRef.current.video !== video) {
       textTrackRef.current = { video, track: video.addTextTrack("subtitles", "SyncWatch subtitles") };
     }
-    const track = textTrackRef.current.track;
+    const text = textTrackRef.current;
+    const track = text.track;
     for (const native of Array.from(video.textTracks)) {
       if (native !== track) native.mode = "disabled";
     }
@@ -113,13 +115,36 @@ export function useSubtitles(videoRef, file) {
       track.mode = "disabled";
       return undefined;
     }
-    for (const cue of active.cues) {
-      const nativeCue = createSubtitleCue(cue, settings.delay);
-      if (nativeCue) track.addCue(nativeCue);
-    }
+    let cancelled = false;
+    const cues = active.cues.slice();
+    const append = (batch) => {
+      for (const cue of batch) {
+        const nativeCue = createSubtitleCue(cue, delayRef.current);
+        if (nativeCue) track.addCue(nativeCue);
+      }
+    };
+    text.refresh = () => {
+      for (const cue of Array.from(track.cues || [])) track.removeCue(cue);
+      append(cues);
+    };
+    append(cues);
     track.mode = "showing";
-    return () => { track.mode = "disabled"; };
-  }, [active, settings.delay, videoRef]);
+    const readMore = async () => {
+      for await (const batch of active.batches) {
+        if (cancelled) return;
+        cues.push(...batch);
+        append(batch);
+      }
+    };
+    if (active.batches) readMore().catch((err) => {
+      if (!cancelled) setError(`Unable to load more subtitles. ${err.message} Try another track or an external file.`);
+    });
+    return () => {
+      cancelled = true;
+      text.refresh = null;
+      track.mode = "disabled";
+    };
+  }, [active, videoRef]);
 
   useEffect(() => {
     if (active?.format !== "ass") return undefined;
@@ -144,8 +169,15 @@ export function useSubtitles(videoRef, file) {
       if (cancelled) return;
       renderer.timeOffset = -delayRef.current;
       repaint();
-    }).catch(() => {
-      if (!cancelled) setError("ASS/SSA rendering is unavailable in this browser. Try SRT or WebVTT subtitles.");
+      if (!active.batches) return;
+      for await (const batch of active.batches) {
+        if (cancelled) return;
+        await renderer.renderer.processData(`${active.dialogue(batch)}\n`);
+        const time = video.currentTime - delayRef.current;
+        if (batch.some((cue) => cue.start <= time && cue.end > time)) await repaint();
+      }
+    }).catch((err) => {
+      if (!cancelled) setError(`Unable to load ASS/SSA subtitles. ${err.message} Try another track or an external file.`);
     });
     for (const name of ["seeked", "pause", "loadedmetadata"]) video.addEventListener(name, repaint);
     return () => {
@@ -158,6 +190,7 @@ export function useSubtitles(videoRef, file) {
 
   useEffect(() => {
     delayRef.current = settings.delay;
+    textTrackRef.current?.refresh?.();
     const renderer = rendererRef.current;
     if (!renderer) return;
     renderer.timeOffset = -settings.delay;
@@ -165,7 +198,9 @@ export function useSubtitles(videoRef, file) {
     renderer.ready.then(() => {
       if (rendererRef.current !== renderer || !video.videoWidth) return;
       return renderer.manualRender({ mediaTime: video.currentTime, width: video.videoWidth, height: video.videoHeight, expectedDisplayTime: performance.now() }, true);
-    }).catch(() => {});
+    }).catch(() => {
+      if (rendererRef.current === renderer) setError("Unable to adjust ASS/SSA subtitle timing. Try another track.");
+    });
   }, [settings.delay, videoRef]);
 
   return { tracks, selected, setSelected, active, settings, setSettings, error, loading: loading || (Boolean(selected) && loadingEmbedded === selected), loadFiles, setError };

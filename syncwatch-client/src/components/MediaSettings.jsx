@@ -59,10 +59,10 @@ export function MediaSettings({ subtitles, audio }) {
           {active?.format === "ass" && <p className="text-xs">Original ASS/SSA styling and positioning are preserved. Timing adjustment is available.</p>}
           <button type="button" className={`${controlClass} flex gap-2 items-center`} onClick={() => setSettings({ ...subtitleDefaults })}><RotateCcw size={14} /> Reset subtitle settings</button>
           {loading && <p role="status" className="text-xs">Loading subtitles…</p>}
-          {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
           {tracks.some((track) => track.unsupported) && <p className="text-xs">Bitmap subtitles such as PGS and VobSub cannot be rendered. Load a text subtitle file instead.</p>}
         </div>
       )}
+      {error && <p role="alert" className="mt-2 text-sm text-red-400">{error}</p>}
     </div>
   );
 }

@@ -2,28 +2,37 @@ import { cueText, decodeSubtitle, subtitleLimits } from "./subtitles";
 import { trackLabel } from "./trackLabels";
 
 class FileReader {
-  constructor(file) {
+  constructor(file, signal) {
     this.file = file;
+    this.signal = signal;
+    this.pageSize = 512;
     this.cache = new Uint8Array();
     this.offset = 0;
     this.operations = 0;
   }
 
-  async read(offset, size, signal) {
+  async read(offset, size, signal = this.signal) {
     signal?.throwIfAborted();
     if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(size) || offset < 0 || size < 0 || offset + size > this.file.size || size > 32 * 1024 * 1024) {
       throw new Error("Invalid subtitle container data.");
     }
     if (++this.operations > 2000000) throw new Error("Subtitle container metadata exceeds the supported limits.");
-    if (this.operations % 1000 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
-    if (size <= 512) {
+    if (this.operations % 1000 === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      signal?.throwIfAborted();
+    }
+    if (size <= this.pageSize) {
       if (offset < this.offset || offset + size > this.offset + this.cache.length) {
-        this.cache = new Uint8Array(await this.file.slice(offset, Math.min(this.file.size, offset + 512)).arrayBuffer());
+        const page = await this.file.slice(offset, Math.min(this.pageEnd ?? this.file.size, offset + this.pageSize)).arrayBuffer();
+        signal?.throwIfAborted();
+        this.cache = new Uint8Array(page);
         this.offset = offset;
       }
       return this.cache.subarray(offset - this.offset, offset - this.offset + size);
     }
-    return new Uint8Array(await this.file.slice(offset, offset + size).arrayBuffer());
+    const data = await this.file.slice(offset, offset + size).arrayBuffer();
+    signal?.throwIfAborted();
+    return new Uint8Array(data);
   }
 }
 
@@ -47,8 +56,7 @@ function vint(data, offset = 0, keepMarker = false) {
   return { value, length, unknown };
 }
 
-async function element(reader, offset, end, signal) {
-  const header = await reader.read(offset, Math.min(12, end - offset), signal);
+function elementHeader(header, offset, end) {
   const id = vint(header, 0, true);
   if (id.length > 4) throw new Error("Invalid Matroska element ID.");
   const size = vint(header, id.length);
@@ -58,12 +66,16 @@ async function element(reader, offset, end, signal) {
   return { id: id.value, start, end: finish, unknown: size.unknown };
 }
 
-async function elements(reader, start, end, signal) {
+async function element(reader, offset, end) {
+  return elementHeader(await reader.read(offset, Math.min(12, end - offset)), offset, end);
+}
+
+async function elements(reader, start, end) {
   const result = [];
   let offset = start;
   while (offset < end) {
     if (result.length >= 100000) throw new Error("Too many subtitle container elements.");
-    const item = await element(reader, offset, end, signal);
+    const item = await element(reader, offset, end);
     result.push(item);
     offset = item.end;
   }
@@ -71,6 +83,223 @@ async function elements(reader, start, end, signal) {
 }
 
 const matroskaCodecs = { "S_TEXT/UTF8": "srt", "S_TEXT/WEBVTT": "vtt", "D_WEBVTT/SUBTITLES": "vtt", "D_WEBVTT/CAPTIONS": "vtt", "S_TEXT/ASS": "ass", "S_TEXT/SSA": "ssa" };
+
+// SeekHead offsets are relative to the Segment payload. CueRelativePosition is
+// relative to the Cluster payload, after its variable-length element header.
+async function findCues(reader, seekHead, segment) {
+  for (const seek of await elements(reader, seekHead.start, seekHead.end)) {
+    if (seek.id !== 0x4dbb) continue;
+    const fields = await elements(reader, seek.start, seek.end);
+    const id = fields.find((item) => item.id === 0x53ab);
+    const position = fields.find((item) => item.id === 0x53ac);
+    if (id && position && unsigned(await reader.read(id.start, id.end - id.start)) === 0x1c53bb6b) {
+      return segment.start + unsigned(await reader.read(position.start, position.end - position.start));
+    }
+  }
+}
+
+function* indexElements(data, start = 0, end = data.length) {
+  let count = 0;
+  for (let offset = start; offset < end;) {
+    if (++count > 100000) throw new Error("Too many Matroska index entries.");
+    const item = elementHeader(data.subarray(offset, end), offset, end);
+    yield item;
+    offset = item.end;
+  }
+}
+
+async function subtitleIndex(reader, offset, segment, number, scale) {
+  if (offset === undefined || offset < segment.start || offset >= segment.end) return [];
+  const index = await element(reader, offset, segment.end);
+  if (index.id !== 0x1c53bb6b || index.end - index.start > subtitleLimits.bytes) return [];
+  const data = await reader.read(index.start, index.end - index.start);
+  const value = (item) => unsigned(data.subarray(item.start, item.end));
+  const entries = [];
+  let points = 0;
+  for (const point of indexElements(data)) {
+    if (point.id !== 0xbb) continue;
+    if (++points % 4096 === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      reader.signal?.throwIfAborted();
+    }
+    const fields = Array.from(indexElements(data, point.start, point.end));
+    const time = fields.find((item) => item.id === 0xb3);
+    for (const position of fields) {
+      if (position.id !== 0xb7) continue;
+      const parts = {};
+      for (const field of indexElements(data, position.start, position.end)) {
+        if ([0xf7, 0xf1, 0xf0, 0xb2].includes(field.id)) parts[field.id] = value(field);
+      }
+      if (parts[0xf7] !== number) continue;
+      const cluster = segment.start + parts[0xf1];
+      const relative = parts[0xf0];
+      const duration = parts[0xb2];
+      if (!time || !duration || !Number.isSafeInteger(cluster + relative) || cluster + relative >= segment.end) return [];
+      entries.push({ cluster, relative, time: value(time) * scale / 1e9, duration: duration * scale / 1e9 });
+      if (entries.length > subtitleLimits.cues) throw new RangeError("The embedded track exceeds 50,000 subtitle cues.");
+    }
+  }
+  return entries;
+}
+
+// A single producer owns the unread entries. Changing the playback position
+// replaces its priority list, never the cues already delivered to the player.
+function* prioritize(entries, getTime) {
+  let target = -Infinity;
+  let urgent = [];
+  let next = 0;
+  while (next < entries.length) {
+    const time = getTime?.() ?? 0;
+    if (getTime && Math.abs(time - target) >= 1) {
+      target = time;
+      urgent = entries.filter((entry) => !entry.done && entry.time < time + 15 && entry.time + entry.duration > time).reverse();
+    }
+    const entry = urgent.pop() || entries[next++];
+    if (entry.done) continue;
+    entry.done = true;
+    // Publish overlapping events together as soon as the destination is ready.
+    const following = urgent.at(-1);
+    yield { entry, ready: entry.time <= time && entry.time + entry.duration > time && (!following || following.time > time) };
+  }
+}
+
+async function clusterTime(reader, cluster, scale) {
+  let position = cluster.start;
+  for (let count = 0; position < cluster.end && count < 32; count++) {
+    const child = await element(reader, position, cluster.end);
+    if (child.id === 0xe7) return unsigned(await reader.read(child.start, child.end - child.start)) * scale / 1e9;
+    position = child.end;
+  }
+  throw new Error("Missing Matroska cluster timestamp.");
+}
+
+// Without subtitle Cues, walk sized clusters once. For a distant seek skip
+// payloads until the destination, then backfill earlier clusters (long cues).
+async function* scanClusters(reader, segment, scale, getTime) {
+  const clusters = [];
+  let position = segment.start;
+  let next = 0;
+  let target = -Infinity;
+  let priority = [];
+  while (next < clusters.length || position < segment.end) {
+    const time = getTime?.() ?? 0;
+    if (position < segment.end && (next === clusters.length || clusters.at(-1).time < time)) {
+      const item = await element(reader, position, segment.end);
+      position = item.end;
+      if (item.id !== 0x1f43b675) continue;
+      if (item.unknown) throw new Error("Subtitles in Matroska files with unknown cluster sizes are unsupported.");
+      if (clusters.length >= 100000) throw new Error("Too many Matroska clusters.");
+      item.time = await clusterTime(reader, item, scale);
+      clusters.push(item);
+      if (item.time < time && position < segment.end) continue;
+    }
+    if (Math.abs(time - target) >= 1) {
+      target = time;
+      // A block may start on either side of its cluster timestamp. Visit the
+      // neighboring clusters first, then work backwards for earlier overlaps.
+      const at = Math.max(0, clusters.findLastIndex((cluster) => cluster.time <= time));
+      const neighbors = clusters.slice(Math.max(0, at - 1), at + 2);
+      priority = clusters.slice(Math.max(0, at - 16), Math.max(0, at - 1)).concat(neighbors.reverse());
+    }
+    const cluster = priority.pop() || clusters[next++];
+    if (cluster.done) continue;
+    cluster.done = true;
+    yield cluster;
+  }
+}
+
+async function* matroskaBatches(file, options) {
+  const { segment, scale, number, codec, format, defaultDuration, start, end, signal, getTime, cuesOffset } = options;
+  const reader = new FileReader(file, signal);
+  const ass = format === "ass" || format === "ssa";
+  const seen = new Set();
+  let bytes = 0;
+  let cues = [];
+  const readBlock = async (child, cluster, indexed) => {
+    let block = child;
+    let duration = defaultDuration;
+    if (child.id === 0xa0) {
+      const parts = await elements(reader, child.start, child.end);
+      block = parts.find((part) => part.id === 0xa1);
+      const length = parts.find((part) => part.id === 0x9b);
+      if (length) duration = unsigned(await reader.read(length.start, length.end - length.start)) * scale / 1e9;
+    } else if (child.id !== 0xa3) return false;
+    if (!block || block.end - block.start < 4) return false;
+    const header = await reader.read(block.start, Math.min(12, block.end - block.start));
+    const track = vint(header);
+    if (track.value !== number) return false;
+    if (seen.has(block.start)) return true;
+    if (header[track.length + 2] & 6) throw new Error("Laced subtitle packets are unsupported.");
+    const relative = new DataView(header.buffer, header.byteOffset, header.byteLength).getInt16(track.length);
+    const timestamp = cluster.time + relative * scale / 1e9;
+    if (indexed && Math.abs(timestamp - indexed.time) > 0.001) return false;
+    if (timestamp > end || timestamp + duration < start || duration <= 0) return true;
+    const size = block.end - block.start - track.length - 3;
+    bytes += size;
+    if (bytes > subtitleLimits.bytes || seen.size >= subtitleLimits.cues || size > subtitleLimits.line) throw new Error("Embedded subtitles exceed the 8 MB, 50,000 cue or 64 KB packet limit.");
+    let text = decodeSubtitle(await reader.read(block.start + track.length + 3, size));
+    if (codec.startsWith("D_WEBVTT/")) text = text.split("\n").slice(2).join("\n");
+    seen.add(block.start);
+    cues.push({ start: timestamp, end: timestamp + duration, text: ass ? text : cueText(text) });
+    return true;
+  };
+
+  let index;
+  try {
+    index = await subtitleIndex(reader, cuesOffset, segment, number, scale);
+  } catch (error) {
+    // A corrupt optional seek table must not prevent sequential extraction.
+    if (signal?.aborted || error.name !== "Error") throw error;
+    index = [];
+  }
+  let last = performance.now();
+  let first = true;
+  const flush = () => {
+    const batch = cues;
+    cues = [];
+    last = performance.now();
+    first = false;
+    return batch;
+  };
+  let fallback = !index.length;
+  let cluster;
+  for (const { entry, ready } of prioritize(index, getTime)) {
+    if (entry.time > end || entry.time + entry.duration < start) continue;
+    if (cluster?.offset !== entry.cluster) {
+      cluster = await element(reader, entry.cluster, segment.end);
+      if (cluster.id !== 0x1f43b675) { fallback = true; break; }
+      cluster.offset = entry.cluster;
+      cluster.time = await clusterTime(reader, cluster, scale);
+    }
+    const offset = cluster.start + entry.relative;
+    if (offset >= cluster.end || !await readBlock(await element(reader, offset, cluster.end), cluster, entry)) {
+      fallback = true;
+      break;
+    }
+    if (getTime && index.length > 64 && cues.length && (ready || cues.length >= (first ? 8 : 128) || performance.now() - last > 60)) yield flush();
+  }
+  if (fallback) {
+    for await (const item of scanClusters(reader, segment, scale, getTime)) {
+      // Coalesce adjacent packet headers. SimpleBlocks have no BlockDuration
+      // and cannot supply a timed cue without a track DefaultDuration.
+      reader.pageSize = 256 * 1024;
+      reader.pageEnd = item.end;
+      let count = 0;
+      for (let offset = item.start; offset < item.end;) {
+        if (++count > 100000) throw new Error("Too many subtitle container elements.");
+        const child = await element(reader, offset, item.end);
+        offset = child.end;
+        if (child.id === 0xa0 || (child.id === 0xa3 && defaultDuration)) await readBlock(child, item);
+        if (getTime && cues.length >= 128) yield flush();
+      }
+      reader.pageSize = 512;
+      reader.pageEnd = undefined;
+      if (getTime && cues.length && (first || performance.now() - last > 60)) yield flush();
+    }
+  }
+  if (!seen.size && start === 0 && end === Infinity) throw new Error("No timed text cues were found in this track.");
+  if (cues.length) yield cues;
+}
 
 async function inspectMatroska(reader) {
   let segment;
@@ -83,51 +312,19 @@ async function inspectMatroska(reader) {
   if (!segment) return [];
   let scale = 1000000;
   let entries = [];
-  const clusters = [];
-  let indexPromise;
-  const readIndex = async (signal) => {
-    signal?.throwIfAborted();
-    if (indexPromise) {
-      try {
-        return await indexPromise;
-      } catch (error) {
-        signal?.throwIfAborted();
-        if (error.name === "AbortError") return readIndex(signal);
-        throw error;
-      }
-    }
-    indexPromise = (async () => {
-      let position = segment.start;
-      while (position < segment.end) {
-        const item = await element(reader, position, segment.end, signal);
-        if (item.id === 0x1f43b675) {
-          if (item.unknown) throw new Error("Subtitles in Matroska files with unknown cluster sizes are unsupported.");
-          let childOffset = item.start;
-          let time = 0;
-          for (let count = 0; childOffset < item.end && count < 32; count++) {
-            const child = await element(reader, childOffset, item.end, signal);
-            if (child.id === 0xe7) { time = unsigned(await reader.read(child.start, child.end - child.start, signal)) * scale / 1e9; break; }
-            childOffset = child.end;
-          }
-          clusters.push({ ...item, time });
-          if (clusters.length > 100000) throw new Error("Too many Matroska clusters.");
-        }
-        position = item.end;
-      }
-      return clusters;
-    })().catch((error) => { indexPromise = null; clusters.length = 0; throw error; });
-    return indexPromise;
-  };
+  let cuesOffset;
   offset = segment.start;
   for (let count = 0; offset < segment.end && count < 256; count++) {
     const item = await element(reader, offset, segment.end);
+    if (item.id === 0x114d9b74) cuesOffset = await findCues(reader, item, segment) ?? cuesOffset;
+    if (item.id === 0x1c53bb6b) cuesOffset = offset;
     if (item.id === 0x1549a966) {
       for (const child of await elements(reader, item.start, item.end)) {
         if (child.id === 0x2ad7b1) scale = unsigned(await reader.read(child.start, child.end - child.start));
       }
     }
     if (item.id === 0x1654ae6b) entries = await elements(reader, item.start, item.end);
-    if (entries.length || item.id === 0x1f43b675) break;
+    if (item.id === 0x1f43b675) break;
     offset = item.end;
   }
   const tracks = [];
@@ -162,40 +359,17 @@ async function inspectMatroska(reader) {
     const unsupported = compressed ? "Compressed subtitles are unsupported" : !format ? `${info.codec?.includes("PGS") ? "PGS" : info.codec === "S_VOBSUB" ? "VobSub" : info.codec || "Unknown format"} — unsupported` : "";
     tracks.push({
       ...info, id: `embedded-${number}`, format, unsupported, label: trackLabel({ ...info, codec: { srt: "SubRip", vtt: "WebVTT", ass: "ASS", ssa: "SSA" }[format] || info.codec }, tracks.length, "Subtitle"),
-      async load(start, end, signal) {
-        const index = await readIndex(signal);
-        const cues = [];
-        let bytes = 0;
-        for (let clusterIndex = 0; clusterIndex < index.length; clusterIndex++) {
-          const cluster = index[clusterIndex];
-          if (cluster.time > end || (index[clusterIndex + 1]?.time ?? Infinity) < start) continue;
-          for (const child of await elements(reader, cluster.start, cluster.end, signal)) {
-            let block = child;
-            let duration = defaultDuration;
-            if (child.id === 0xa0) {
-              const parts = await elements(reader, child.start, child.end, signal);
-              block = parts.find((part) => part.id === 0xa1);
-              const length = parts.find((part) => part.id === 0x9b);
-              if (length) duration = unsigned(await reader.read(length.start, length.end - length.start, signal)) * scale / 1e9;
-            } else if (child.id !== 0xa3) continue;
-            if (!block || block.end - block.start < 4) continue;
-            const header = await reader.read(block.start, Math.min(12, block.end - block.start), signal);
-            const track = vint(header);
-            if (track.value !== number) continue;
-            if (header[track.length + 2] & 6) throw new Error("Laced subtitle packets are unsupported.");
-            const relative = new DataView(header.buffer, header.byteOffset, header.byteLength).getInt16(track.length);
-            const timestamp = cluster.time + relative * scale / 1e9;
-            if (timestamp > end || timestamp + duration < start || duration <= 0) continue;
-            const size = block.end - block.start - track.length - 3;
-            bytes += size;
-            if (bytes > subtitleLimits.bytes || cues.length >= subtitleLimits.cues || size > subtitleLimits.line) throw new Error("Embedded subtitles exceed the supported size limits.");
-            let text = decodeSubtitle(await reader.read(block.start + track.length + 3, size, signal));
-            if (info.codec.startsWith("D_WEBVTT/")) text = text.split("\n").slice(2).join("\n");
-            cues.push({ start: timestamp, end: timestamp + duration, text: ["ass", "ssa"].includes(format) ? text : cueText(text) });
-          }
+      async load(start, end, signal, getTime) {
+        const batches = matroskaBatches(reader.file, { segment, scale, number, codec: info.codec, format, defaultDuration, start, end, signal, getTime, cuesOffset });
+        const { value: cues = [] } = await batches.next();
+        if (["ass", "ssa"].includes(format)) {
+          const prefix = privateData.split(/^\[Events\]/im)[0];
+          const ssa = /^ScriptType:\s*v4\.00\s*$/im.test(prefix);
+          const header = `${prefix}\n[Events]\nFormat: ${ssa ? "Marked" : "Layer"}, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n`;
+          const dialogue = (batch) => matroskaDialogue(batch, ssa);
+          return { format: "ass", content: header + dialogue(cues), batches, dialogue };
         }
-        if (["ass", "ssa"].includes(format)) return { format: "ass", content: matroskaAss(privateData, cues) };
-        return { format: "vtt", cues };
+        return { format: "vtt", cues, batches };
       },
     });
   }
@@ -207,20 +381,18 @@ function assTime(seconds) {
   return `${Math.floor(value / 360000)}:${String(Math.floor(value / 6000) % 60).padStart(2, "0")}:${String(Math.floor(value / 100) % 60).padStart(2, "0")}.${String(value % 100).padStart(2, "0")}`;
 }
 
-function matroskaAss(header, cues) {
-  const prefix = header.split(/^\[Events\]/im)[0];
-  const ssa = /^ScriptType:\s*v4\.00\s*$/im.test(prefix);
-  return `${prefix}\n[Events]\nFormat: ${ssa ? "Marked" : "Layer"}, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n${cues.map((cue) => {
+function matroskaDialogue(cues, ssa) {
+  return cues.map((cue) => {
     const fields = [];
     let position = 0;
     for (let index = 0; index < 8; index++) {
       const comma = cue.text.indexOf(",", position);
-      if (comma < 0) return "";
+      if (comma < 0) throw new Error("Invalid ASS/SSA subtitle packet.");
       fields.push(cue.text.slice(position, comma));
       position = comma + 1;
     }
     return `Dialogue: ${ssa ? "Marked=0" : fields[1] || "0"},${assTime(cue.start)},${assTime(cue.end)},${fields.slice(2).join(",")},${cue.text.slice(position)}`;
-  }).join("\n")}`;
+  }).join("\n");
 }
 
 function boxes(data, start = 0, end = data.length) {
@@ -385,8 +557,8 @@ function mp4Samples(data, tables, timescale, fileSize) {
   return samples;
 }
 
-export async function inspectEmbeddedSubtitles(file) {
-  const reader = new FileReader(file);
+export async function inspectEmbeddedSubtitles(file, signal) {
+  const reader = new FileReader(file, signal);
   const signature = await reader.read(0, Math.min(12, file.size));
   if (unsigned(signature.subarray(0, 4)) === 0x1a45dfa3) return inspectMatroska(reader);
   if (signature.length >= 8 && ["ftyp", "moov", "wide", "free", "mdat"].includes(String.fromCharCode(...signature.subarray(4, 8)))) return inspectMp4(reader);
