@@ -24,6 +24,7 @@ export function useMediaTracks(videoRef, onReady) {
       try {
         Array.from(nativeTracks).forEach((native, index) => { native.enabled = index === track.track.number - 1; });
         if (Array.from(nativeTracks).filter((track) => track.enabled).length !== 1) throw new Error("Audio selection failed");
+        session.selected = id;
         setSelected(id);
         setError("");
         return;
