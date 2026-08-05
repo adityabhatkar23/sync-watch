@@ -73,45 +73,29 @@ export function useSubtitles(videoRef, file) {
 
   useEffect(() => {
     if (!selectedTrack?.load || selectedTrack.unsupported) return undefined;
-    const video = videoRef.current;
     let cancelled = false;
-    let controller;
-    let range;
-    let pending = false;
-    let failed = false;
+    const controller = new AbortController();
+    setLoadingEmbedded(selectedTrack.id);
     const load = async () => {
-      const time = Math.max(0, video.currentTime - delayRef.current);
-      if (failed || (range && time >= range.start && time < range.end)) return;
-      controller?.abort();
-      controller = new AbortController();
-      const signal = controller.signal;
-      const start = Math.max(0, Math.floor(time / 60) * 60 - 30);
-      const end = start + 120;
-      range = { start, end: end - 15 };
-      pending = true;
-      setLoadingEmbedded(selectedTrack.id);
       try {
-        const data = await selectedTrack.load(start, end, signal);
-        if (cancelled || signal.aborted) return;
+        // Keep the bounded track data stable so seeks reuse native cues or the ASS renderer.
+        const data = await selectedTrack.load(0, Infinity, controller.signal);
+        if (cancelled) return;
         setEmbedded({ id: selectedTrack.id, data });
         setError("");
       } catch (err) {
-        if (cancelled || signal.aborted) return;
-        failed = true;
+        if (cancelled) return;
         setError(`Unable to load embedded subtitles. ${err.message}`);
       } finally {
-        if (!cancelled && !signal.aborted) { pending = false; setLoadingEmbedded(""); }
+        if (!cancelled) setLoadingEmbedded("");
       }
     };
-    const update = () => { if (!pending || video.seeking) load(); };
     load();
-    for (const name of ["timeupdate", "seeking", "seeked", "subtitleoffsetchange"]) video.addEventListener(name, update);
     return () => {
       cancelled = true;
-      controller?.abort();
-      for (const name of ["timeupdate", "seeking", "seeked", "subtitleoffsetchange"]) video.removeEventListener(name, update);
+      controller.abort();
     };
-  }, [selectedTrack, videoRef]);
+  }, [selectedTrack]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -174,7 +158,6 @@ export function useSubtitles(videoRef, file) {
 
   useEffect(() => {
     delayRef.current = settings.delay;
-    videoRef.current?.dispatchEvent(new Event("subtitleoffsetchange"));
     const renderer = rendererRef.current;
     if (!renderer) return;
     renderer.timeOffset = -settings.delay;
