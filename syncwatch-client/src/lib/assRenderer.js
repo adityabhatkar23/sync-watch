@@ -12,6 +12,7 @@ export function createAssRenderer(video, content, delay) {
     subContent: content,
     timeOffset: -delay,
     queryFonts: false,
+    fonts: [fontUrl],
     availableFonts: { "liberation sans": fontUrl },
     defaultFont: "liberation sans",
     libassMemoryLimit: 32,
