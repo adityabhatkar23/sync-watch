@@ -1,9 +1,8 @@
 import Navbar from "./NavBar";
 import { MediaSettings } from "./MediaSettings";
-import { EmptyPlayer } from "./EmptyPlayer";
 import { useSubtitles } from "../hooks/useSubtitles";
 import { useMediaTracks } from "../hooks/useMediaTracks";
-import { useRef, useState } from "react";
+import { useRef } from "react";
 import { Maximize } from "lucide-react";
 
 
@@ -11,33 +10,32 @@ export const VideoPlayer = ({ videoRef, roomId, isHost, playbackError, onLeave, 
   const media = useMediaTracks(videoRef, onReady);
   const subtitles = useSubtitles(videoRef, media.file);
   const playerRef = useRef(null);
-  const fileRef = useRef(null);
-  const [dragging, setDragging] = useState(false);
-  const open = () => fileRef.current.click();
-  const load = (file) => {
+  const handleFileChange = (e) => {
+    const file = e.target.files[0];
     if (!file) return;
     subtitles.setError("");
     media.loadFile(file);
+    e.target.value = "";
   };
   return (
-    <main className="syncwatch-room flex min-h-dvh flex-col items-center bg-near-black px-3 pb-4 text-accent-white sm:px-6">
-      <input type="file" hidden ref={fileRef} aria-label="Media file" accept="video/*,.mkv,.mp4,.webm,.mov,.m4v"
-        onChange={(event) => { load(event.target.files[0]); event.target.value = ""; }} />
-      <Navbar roomId={roomId} isHost={isHost} onLeave={onLeave} onOpen={open} hasFile={Boolean(media.file)} />
+    <div className="flex- flex flex-col items-center p-4 min-h-screen w-screen bg-near-black">
+      <Navbar
+        roomId={roomId}
+        isHost={isHost}
+        onLeave={onLeave}
+        onFileChange={handleFileChange}
+      />
       {playbackError && (
         <p role="alert" className="text-red-400 text-sm mb-4">
           {playbackError}
         </p>
       )}
       <style>{`.syncwatch-video::cue { font-size: ${subtitles.settings.size}%; color: ${subtitles.settings.color}; background-color: rgba(0, 0, 0, ${subtitles.settings.opacity / 100}); }`}</style>
-      <div ref={playerRef} className="syncwatch-player relative w-full max-w-6xl overflow-hidden rounded-md"
-        onDragOver={(event) => { event.preventDefault(); setDragging(true); }}
-        onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setDragging(false); }}
-        onDrop={(event) => { event.preventDefault(); setDragging(false); load(event.dataTransfer.files[0]); }}>
+      <div ref={playerRef} className="syncwatch-player relative w-full max-w-4xl bg-black rounded-2xl">
       <video
-        className="syncwatch-video absolute inset-0 h-full w-full object-contain"
+        className="syncwatch-video md:h-[500px] w-full rounded-2xl"
         ref={videoRef}
-        controls={Boolean(media.file)}
+        controls
         controlsList="nofullscreen"
         playsInline
         onLoadedMetadata={() => onReady("metadata")}
@@ -52,16 +50,15 @@ export const VideoPlayer = ({ videoRef, roomId, isHost, playbackError, onLeave, 
         onSeeked={() => onEvent("seek")}
         onRateChange={() => onEvent("rate")}
       />
-      {dragging && <div className="pointer-events-none absolute inset-0 z-40 grid place-items-center border-2 border-ice-blue bg-black/80 text-lg text-ice-blue">Drop to open video</div>}
-      {!media.file ? <EmptyPlayer onOpen={open} /> : <button type="button" aria-label="Fullscreen" className="absolute top-3 right-3 bg-near-black/70 text-accent-white p-2 rounded focus-visible:outline-2 focus-visible:outline-ice-blue"
+      <button type="button" aria-label="Fullscreen" className="absolute top-3 right-3 bg-near-black/70 text-accent-white p-2 rounded focus-visible:outline-2 focus-visible:outline-ice-blue"
         onClick={() => {
           const action = document.fullscreenElement ? document.exitFullscreen() : playerRef.current.requestFullscreen?.();
           action?.catch(() => subtitles.setError("Fullscreen is unavailable in this browser."));
-        }}><Maximize size={18} /></button>}
+        }}><Maximize size={18} /></button>
       </div>
       {media.loading && <p role="status" className="text-ice-blue text-sm mt-3">{media.loading}</p>}
       {media.error && <p role="alert" className="text-red-400 text-sm mt-3">{media.error}</p>}
-      {media.file && <MediaSettings subtitles={subtitles} audio={(
+      <MediaSettings subtitles={subtitles} audio={media.file && (
         <label className="flex flex-col gap-1 text-xs font-bold">
           Audio track
           <select aria-label="Audio track" value={media.selected} disabled={!media.tracks.length} onChange={(event) => media.selectAudio(event.target.value)}
@@ -70,7 +67,7 @@ export const VideoPlayer = ({ videoRef, roomId, isHost, playbackError, onLeave, 
             {media.tracks.map((track) => <option key={track.id} value={track.id} disabled={Boolean(track.unsupported)}>{track.label}{track.unsupported ? ` — ${track.unsupported}` : ""}</option>)}
           </select>
         </label>
-      )} />}
-    </main>
+      )} />
+    </div>
   );
 };
