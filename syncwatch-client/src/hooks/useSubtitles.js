@@ -142,11 +142,15 @@ export function useSubtitles(videoRef, file) {
     const video = videoRef.current;
     let cancelled = false;
     let renderer;
-    const repaint = () => {
-      if (!renderer || cancelled || !video.videoWidth) return;
-      renderer.manualRender({ mediaTime: video.currentTime, width: video.videoWidth, height: video.videoHeight, expectedDisplayTime: performance.now() }, true).catch(() => {
+    const repaint = async () => {
+      if (!renderer || cancelled) return;
+      try {
+        await renderer.ready;
+        if (cancelled || !video.videoWidth) return;
+        await renderer.manualRender({ mediaTime: video.currentTime, width: video.videoWidth, height: video.videoHeight, expectedDisplayTime: performance.now() }, true);
+      } catch {
         if (!cancelled) setError("Unable to render these ASS/SSA subtitles. Try another subtitle file.");
-      });
+      }
     };
     import("../lib/assRenderer").then(async ({ createAssRenderer }) => {
       if (cancelled) return;
