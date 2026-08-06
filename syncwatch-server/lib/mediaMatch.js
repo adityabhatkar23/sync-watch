@@ -1,5 +1,6 @@
 const { isValidRoomId } = require("./roomCode");
 const { createRateLimit } = require("./rateLimit");
+const { queueReadiness } = require("./readiness");
 
 function compare(media, host) {
   if (media.sample === "checking" || media.sample === "unavailable") return media.sample;
@@ -49,6 +50,7 @@ function registerMediaHandler(socket, rooms, io) {
     lastRevision = revision;
     room.media.set(socket.id, { revision, sample, duration });
     updateMediaMatches(io, roomId, room, socket.id);
+    queueReadiness(io, roomId, room);
   });
 }
 

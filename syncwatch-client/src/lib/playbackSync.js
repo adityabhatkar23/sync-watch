@@ -1,3 +1,5 @@
+export const autoplayBlockedMessage = "Playback was blocked by your browser. Press play to continue.";
+
 export function validPlaybackState(state) {
   if (!state || typeof state !== "object" || Array.isArray(state) ||
     !["play", "pause", "seek"].includes(state.type) || !Number.isFinite(state.currentTime) || state.currentTime < 0) return false;

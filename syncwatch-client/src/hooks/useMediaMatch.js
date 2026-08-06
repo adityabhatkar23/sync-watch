@@ -1,12 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { roomSample, sampleMedia } from "../lib/mediaSample";
 
-export function useMediaMatch(session, file, duration) {
+export function useMediaMatch(session, file, duration, status) {
   const [sample, setSample] = useState(null);
   const [match, setMatch] = useState(null);
   const nextSend = useRef(0);
+  const readiness = useRef({});
   const id = sample?.file === file ? sample.id : undefined;
   const seconds = id && duration > 0 && duration <= 604800 ? Math.max(1, Math.round(duration)) : null;
+
+  useEffect(() => {
+    readiness.current.status = status;
+    readiness.current.queue?.();
+  }, [status]);
 
   useEffect(() => {
     if (!file) return;
@@ -29,9 +35,22 @@ export function useMediaMatch(session, file, duration) {
     if (!session || !file) return;
     const { socket, roomId, generation, hostEpoch } = session;
     const revision = session.nextRevision();
+    const report = readiness.current;
+    let statusSequence = 0;
+    let lastStatus;
+    let statusTimer;
     let sequence = 0;
     let cancelled = false;
     let timer;
+    function queueStatus() {
+      if (statusTimer || !report.status || report.status === lastStatus) return;
+      statusTimer = setTimeout(() => {
+        statusTimer = null;
+        if (!socket.connected || !report.status || report.status === lastStatus) return;
+        lastStatus = report.status;
+        socket.emit("media-readiness", { roomId, generation, hostEpoch, revision, sequence: ++statusSequence, status: lastStatus });
+      }, 100);
+    }
     function receive(data) {
       if (data?.roomId !== roomId || data.generation !== generation || data.hostEpoch !== hostEpoch ||
         data.revision !== revision || !Number.isSafeInteger(data.sequence) || data.sequence <= sequence) return;
@@ -48,6 +67,8 @@ export function useMediaMatch(session, file, duration) {
         roomId, generation, hostEpoch, revision,
         ...(sample ? { sample, duration: seconds } : { sample: id === undefined ? "checking" : "unavailable" }),
       });
+      report.queue = queueStatus;
+      queueStatus();
     }
     socket.on("media-match", receive);
     const wait = nextSend.current - performance.now();
@@ -55,6 +76,8 @@ export function useMediaMatch(session, file, duration) {
     else send();
     return () => {
       cancelled = true;
+      report.queue = null;
+      clearTimeout(statusTimer);
       clearTimeout(timer);
       socket.off("media-match", receive);
     };

@@ -20,7 +20,7 @@ export const useVideoSync = () => {
 
   const [joined, setJoined] = useState(false);
   const [isHost, setIsHost] = useState(false);
-  const [mediaSession, setMediaSession] = useState(null);
+  const [mediaRoom, setMediaRoom] = useState(null);
   const mediaRevision = useRef(0);
   const {
     videoRef,
@@ -50,22 +50,33 @@ export const useVideoSync = () => {
     function onDisconnect() {
       stopClockSync();
       resetPlayback();
-      setMediaSession(null);
+      setMediaRoom(null);
       setIsHost(false);
     }
 
     function onHostInfo(info) {
       if (!receiveHostInfo(info)) return;
       setIsHost(info.isHost);
-      setMediaSession((current) => current && current.generation === info.generation && info.hostEpoch > current.hostEpoch
-        ? { ...current, hostEpoch: info.hostEpoch } : current);
+      setMediaRoom((current) => current && current.session.generation === info.generation && info.hostEpoch > current.session.hostEpoch
+        ? { session: { ...current.session, hostEpoch: info.hostEpoch } } : current);
+    }
+
+    function onReadiness(data) {
+      if (!Array.isArray(data?.participants) || !Number.isSafeInteger(data.sequence) ||
+        !Number.isSafeInteger(data.ready) || data.ready < 0 || data.ready > data.participants.length) return;
+      setMediaRoom((current) => {
+        const session = current?.session;
+        if (!session || data.roomId !== session.roomId || data.generation !== session.generation ||
+          data.hostEpoch !== session.hostEpoch || data.sequence <= (current.readiness?.sequence || 0)) return current;
+        return { session, readiness: data };
+      });
     }
 
     function onRoomEstablished(info) {
       if (!establishPlayback(info)) return;
       const { roomId, generation, hostEpoch } = info;
       if (generation && Number.isSafeInteger(hostEpoch)) {
-        setMediaSession({ socket, roomId, generation, hostEpoch, nextRevision: () => ++mediaRevision.current });
+        setMediaRoom({ session: { socket, roomId, generation, hostEpoch, nextRevision: () => ++mediaRevision.current } });
       }
       startClockSync();
       startPlaybackSync();
@@ -95,6 +106,7 @@ export const useVideoSync = () => {
     socket.on("connect", onConnect);
     socket.on("disconnect", onDisconnect);
     socket.on("host-info", onHostInfo);
+    socket.on("room-readiness", onReadiness);
     socket.on("sync-video", receiveVideoSync);
     socket.on("room-joined", onRoomEstablished);
     socket.on("room-created", onRoomEstablished);
@@ -104,6 +116,7 @@ export const useVideoSync = () => {
       socket.off("connect", onConnect);
       socket.off("disconnect", onDisconnect);
       socket.off("host-info", onHostInfo);
+      socket.off("room-readiness", onReadiness);
       socket.off("sync-video", receiveVideoSync);
       socket.off("room-joined", onRoomEstablished);
       socket.off("room-created", onRoomEstablished);
@@ -112,7 +125,7 @@ export const useVideoSync = () => {
   }, [receiveVideoSync, receiveHostInfo, resetPlayback, preparePlayback, startPlaybackSync, establishPlayback, socketRef, startClockSync, stopClockSync]);
 
   const createRoom = () => {
-    setMediaSession(null);
+    setMediaRoom(null);
     stopClockSync();
     preparePlayback();
     socketRef.current?.emit("create-room");
@@ -126,7 +139,7 @@ export const useVideoSync = () => {
       return;
     }
 
-    setMediaSession(null);
+    setMediaRoom(null);
     stopClockSync();
     preparePlayback(id.trim());
     socket.emit("join-room", {
@@ -140,7 +153,7 @@ export const useVideoSync = () => {
     socket.emit("leave-room", { roomId });
 
     localStorage.removeItem("roomId");
-    setMediaSession(null);
+    setMediaRoom(null);
     stopClockSync();
     resetPlayback();
     activeRoomRef.current = "";
@@ -162,7 +175,8 @@ export const useVideoSync = () => {
     setRoomId,
     joined,
     isHost,
-    mediaSession,
+    mediaSession: mediaRoom?.session,
+    readiness: mediaRoom?.readiness,
     playbackError,
     syncDiagnostics,
     joinRoom,

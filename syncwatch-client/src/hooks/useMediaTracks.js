@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { autoplayBlockedMessage } from "../lib/playbackSync";
 
 export function useMediaTracks(videoRef, onReady) {
   const [file, setFile] = useState(null);
@@ -90,7 +91,7 @@ export function useMediaTracks(videoRef, onReady) {
       video.playbackRate = snapshot.rate;
       if (snapshot.playing) {
         try { await video.play(); } catch (err) {
-          if (err.name === "NotAllowedError") setError("Playback was blocked by your browser. Press play to continue.");
+          if (err.name === "NotAllowedError") setError(autoplayBlockedMessage);
           else throw err;
         }
       }

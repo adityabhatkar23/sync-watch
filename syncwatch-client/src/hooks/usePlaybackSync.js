@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { driftThresholds, expectedPlaybackTime, newerPlaybackState, playbackCorrection, validPlaybackState } from "../lib/playbackSync";
+import { autoplayBlockedMessage, driftThresholds, expectedPlaybackTime, newerPlaybackState, playbackCorrection, validPlaybackState } from "../lib/playbackSync";
 
 function isFutureSnapshot(state, now) {
   return now !== null && state?.updatedAt > now + 5000;
@@ -145,7 +145,7 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
         correctionRef.current.playBlocked = true;
         delete syncingRef.current.play;
         setPlaybackError(err.name === "NotAllowedError"
-          ? "Playback was blocked by your browser. Press play to continue."
+          ? autoplayBlockedMessage
           : "Unable to play this video. Check the media file and try again.");
       });
     }
