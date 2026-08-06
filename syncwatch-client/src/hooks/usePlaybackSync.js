@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { expectedPlaybackTime, newerPlaybackState, playbackCorrection, validPlaybackState } from "../lib/playbackSync";
+import { driftThresholds, expectedPlaybackTime, newerPlaybackState, playbackCorrection, validPlaybackState } from "../lib/playbackSync";
 
 export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNow, estimateRef }) {
   const videoRef = useRef(null);
@@ -68,7 +68,14 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
     }
     if (commandRef.current.pending) return;
 
-    const targetTime = expectedPlaybackTime(state, serverNow(), clientNow(), video.duration);
+    const session = sessionRef.current;
+    const serverTime = serverNow();
+    const needsClock = state.isPlaying && serverTime === null;
+    // The join snapshot precedes room confirmation and can already be behind the playing video.
+    if (session.reconnecting && (session.confirmedAt === undefined || state.hostEpoch < session.hostEpoch ||
+      (needsClock && clientNow() - session.confirmedAt < 1000))) return;
+
+    const targetTime = expectedPlaybackTime(state, serverTime, clientNow(), video.duration);
     const drift = targetTime - video.currentTime;
     Object.assign(syncDiagnostics.current, {
       rtt: estimateRef.current?.rtt ?? null,
@@ -77,6 +84,7 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
       revision: state.revision ?? null,
     });
     const nominalRate = state.playbackRate || 1;
+    const alignReconnect = session.reconnecting && !needsClock;
     const correction = state.generation ? playbackCorrection({
       drift,
       mode: syncDiagnostics.current.mode,
@@ -85,7 +93,7 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
       ready: video.readyState >= 2,
       buffering: bufferingRef.current,
       seeking: video.seeking,
-      force: correctionRef.current.force,
+      force: correctionRef.current.force || (alignReconnect && Math.abs(drift) > driftThresholds.tolerance),
     }) : { mode: "idle", rate: nominalRate, seek: Math.abs(drift) > 0.5 && !video.seeking };
     syncDiagnostics.current.mode = correction.mode;
     if (video.playbackRate !== correction.rate) {
@@ -107,6 +115,7 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
       correctionRef.current.force = false;
       correctionRef.current.lastSeekAt = clientNow();
     }
+    if (correction.seek || (alignReconnect && correction.mode !== "waiting")) session.reconnecting = false;
     if (Math.abs(drift) <= 0.03) correctionRef.current.force = false;
 
     const atEnd = Number.isFinite(video.duration) && targetTime >= video.duration;
@@ -145,7 +154,7 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
       session.hostEpoch = payload.hostEpoch;
       const previous = authoritativeRef.current;
       authoritativeRef.current = payload;
-      correctionRef.current.force ||= !previous || (payload.revision > previous.revision && payload.type === "seek");
+      correctionRef.current.force ||= previous ? payload.revision > previous.revision && payload.type === "seek" : !session.reconnecting;
       if (payload.commandSocketId === socketRef.current?.id) {
         if (payload.commandSequence < commandRef.current.sequence &&
           (!payload.reconciliation || clientNow() - commandRef.current.sentAt < 3000)) return;
@@ -189,6 +198,8 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
     if (!socket?.connected || !isHost || !roomId) return;
     const session = sessionRef.current;
     if (!session.accepting || session.awaiting || (session.roomId && session.roomId !== roomId)) return;
+    if (session.reconnecting && session.confirmedAt === undefined) return;
+    session.reconnecting = false;
     if (type === "rate") nominalRateRef.current = video.playbackRate;
     else if (video.playbackRate !== nominalRateRef.current) {
       syncingRef.current.rate = nominalRateRef.current;
@@ -254,9 +265,9 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
     if (video && video.playbackRate !== nominalRateRef.current) video.playbackRate = nominalRateRef.current;
   }, []);
 
-  const preparePlayback = useCallback((nextRoomId = "") => {
+  const preparePlayback = useCallback((nextRoomId = "", reconnecting = false) => {
     resetPlayback();
-    sessionRef.current = { accepting: true, roomId: nextRoomId, generation: null, hostEpoch: 0, awaiting: true };
+    sessionRef.current = { accepting: true, roomId: nextRoomId, generation: null, hostEpoch: 0, awaiting: true, reconnecting };
   }, [resetPlayback]);
 
   const receiveHostInfo = useCallback(({ generation, hostEpoch, roomId }) => {
@@ -278,15 +289,20 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
     return true;
   }, []);
 
-  const establishPlayback = useCallback(({ roomId, generation }) => {
+  const establishPlayback = useCallback(({ roomId, generation, hostEpoch }) => {
     const session = sessionRef.current;
-    if (!session.accepting || (session.roomId && session.roomId !== roomId) ||
+    if (!session.accepting || session.confirmedAt !== undefined || (session.roomId && session.roomId !== roomId) ||
       (generation && session.generation !== generation)) return false;
+    if (session.reconnecting && (!generation || hostEpoch !== session.hostEpoch)) return false;
     session.roomId = roomId;
     session.awaiting = false;
     obsoleteGenerationsRef.current = obsoleteGenerationsRef.current.filter((value) => value !== generation);
+    if (session.reconnecting) {
+      session.confirmedAt = clientNow();
+      if (!pendingSyncRef.current?.isPlaying) onVideoReady();
+    }
     return true;
-  }, []);
+  }, [clientNow, onVideoReady]);
 
   return {
     videoRef,

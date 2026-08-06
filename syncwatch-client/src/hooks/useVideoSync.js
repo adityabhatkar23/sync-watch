@@ -40,7 +40,7 @@ export const useVideoSync = () => {
 
     function onConnect() {
       if (activeRoomRef.current) {
-        preparePlayback(activeRoomRef.current);
+        preparePlayback(activeRoomRef.current, true);
         socket.emit("join-room", { roomId: activeRoomRef.current });
       }
     }
