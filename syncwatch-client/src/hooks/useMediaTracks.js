@@ -135,7 +135,7 @@ export function useMediaTracks(videoRef, onReady) {
     setSelected("");
     setError("");
     setLoading("Detecting media tracks…");
-    onReadyRef.current("sourceready");
+    onReadyRef.current("filechange");
     videoRef.current.src = session.url;
     let timeout;
     try {

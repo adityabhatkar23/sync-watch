@@ -33,11 +33,16 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
       syncDiagnostics.current.mode = "waiting";
       return;
     }
-    if (periodic === "sourceready") {
+    if (periodic === "filechange" || periodic === "sourceready") {
       changingMediaRef.current = null;
-      bufferingRef.current = false;
+      bufferingRef.current = periodic === "filechange";
       correctionRef.current = { ...correctionRef.current, force: true, seekBlocked: false, playBlocked: false };
       setPlaybackError("");
+      if (periodic === "filechange") {
+        playAttemptRef.current++;
+        syncingRef.current = {};
+        return;
+      }
     }
     if (changingMediaRef.current === video) return;
     if (periodic === "stalled" && video.readyState >= 3) return;
