@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { Maximize, Minimize, Pause, Play, RotateCcw, RotateCw, Volume1, Volume2, VolumeX } from "lucide-react";
+import { AudioLines, Captions, Maximize, Minimize, Pause, Play, RotateCcw, RotateCw, Settings, Volume1, Volume2, VolumeX } from "lucide-react";
+import { MediaSettings } from "./MediaSettings";
 import { PlaybackTimeline } from "./PlaybackTimeline";
+
+const mediaMenus = [
+  ["Subtitles", <Captions />],
+  ["Audio track", <AudioLines />],
+  ["Settings", <Settings />],
+];
 
 export function Control({ label, children, ...props }) {
   return <button type="button" className="player-control" aria-label={label} title={label} {...props}>{children}</button>;
@@ -112,13 +119,39 @@ export function PlayerControls({ videoRef, playerRef, media, isHost, playbackErr
   const [waiting, setWaiting] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [scrubbing, setScrubbing] = useState(false);
+  const [menu, setMenu] = useState("");
   const [error, setError] = useState("");
+  const menuButton = useRef(null);
   const barRef = useRef(null);
   const revealOnly = useRef(false);
-  const visible = useControlVisibility(playerRef, paused || waiting || scrubbing || Boolean(media.loading));
+  const visible = useControlVisibility(playerRef, paused || waiting || scrubbing || Boolean(menu || media.loading));
   useCaptionClearance(videoRef, barRef, visible && subtitles.active?.format === "vtt", subtitles.settings.size);
   const enabled = isHost && ready && !media.loading;
   const resume = !isHost && paused && /press play/i.test(playbackError || media.error);
+
+  const closeMenu = () => {
+    setMenu("");
+    menuButton.current?.focus({ preventScroll: true });
+  };
+  useEffect(() => {
+    if (!menu) return;
+    const outside = (event) => {
+      if (!playerRef.current?.contains(event.target)) setMenu("");
+    };
+    const escape = (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      closeMenu();
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [menu, playerRef]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -172,16 +205,19 @@ export function PlayerControls({ videoRef, playerRef, media, isHost, playbackErr
       else await playerRef.current.requestFullscreen();
     } catch { setError("Fullscreen is unavailable in this browser."); }
   };
-  const feedback = error || (fullscreen && (media.error || playbackError));
-  const status = media.loading ? fullscreen && media.loading : waiting && "Buffering…";
+  const feedback = error || (fullscreen && playbackError) || media.error || subtitles.error;
+  const status = media.loading || (waiting && "Buffering…");
   return (
     <div className="player-overlay absolute inset-0 overflow-hidden text-accent-white" data-visible={visible} data-scrubbing={scrubbing}>
       <div className="absolute inset-0" onPointerDownCapture={() => { revealOnly.current = !visible; }}
-        onClick={() => { if (!revealOnly.current) toggle(); }} />
-      <div className="player-feedback">
+        onClick={() => {
+          if (menu) closeMenu();
+          else if (!revealOnly.current) toggle();
+        }} />
+      {!menu && <div className="player-feedback">
         {feedback ? <p role="alert">{feedback}</p> : status && <p role="status">{status}</p>}
-      </div>
-      <div ref={barRef} className="player-bar">
+      </div>}
+      <div ref={barRef} className="player-bar" data-menu-open={Boolean(menu)}>
         <div className="player-transport flex items-center">
           <Control label={ended ? "Replay" : paused ? "Play" : "Pause"} disabled={!enabled && !resume} onClick={toggle}>
             {ended ? <RotateCcw /> : paused ? <Play fill="currentColor" /> : <Pause fill="currentColor" />}
@@ -192,9 +228,19 @@ export function PlayerControls({ videoRef, playerRef, media, isHost, playbackErr
         <Volume videoRef={videoRef} />
         <PlaybackTimeline videoRef={videoRef} enabled={enabled} seek={seek} onScrub={setScrubbing} />
         <div className="player-actions flex items-center justify-end">
+          {mediaMenus.map(([label, icon]) => (
+            <Control key={label} label={label} aria-haspopup="dialog" aria-expanded={menu === label}
+              aria-controls={menu === label ? "player-menu" : undefined}
+              data-active={label === "Subtitles" && Boolean(subtitles.selected)}
+              onClick={(event) => {
+                menuButton.current = event.currentTarget;
+                setMenu(menu === label ? "" : label);
+              }}>{icon}</Control>
+          ))}
           {document.fullscreenEnabled && <Control label={fullscreen ? "Exit fullscreen" : "Fullscreen"} onClick={toggleFullscreen}>{fullscreen ? <Minimize /> : <Maximize />}</Control>}
         </div>
       </div>
+      {menu && <MediaSettings menu={menu} media={media} subtitles={subtitles} onClose={closeMenu} />}
     </div>
   );
 }

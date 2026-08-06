@@ -61,6 +61,10 @@
   pointer-events: none;
 }
 
+/* A click outside the menu dismisses it without operating the transport below it. */
+.player-bar[data-menu-open=true] { pointer-events: none; }
+.player-bar[data-menu-open=true] .player-actions button { pointer-events: auto; }
+
 .player-control {
   @apply relative inline-flex shrink-0 items-center justify-center rounded transition-colors hover:bg-white/10 hover:text-ice-blue disabled:cursor-not-allowed disabled:bg-transparent disabled:text-accent-white/45 motion-reduce:transition-none;
   width: var(--button-size);
@@ -68,6 +72,8 @@
 }
 
 .player-control svg { width: min(1.35rem, 55%); height: auto; }
+.player-control[aria-expanded=true] { @apply bg-ice-blue/15 text-ice-blue; }
+.player-control[data-active=true] { @apply text-ice-blue; }
 .player-transport .player-control svg { width: min(1.5rem, 64%); }
 .player-transport span { position: absolute; translate: 0 10%; font: bold min(9px, 2.5cqw)/1 sans-serif; }
 .player-volume { margin-left: .25rem; }
@@ -81,6 +87,40 @@
 .player-rail { @apply relative h-1 w-full rounded bg-white/30 transition-[height] motion-reduce:transition-none; }
 .player-timeline:is(:hover,:focus-visible,.player-overlay[data-scrubbing=true] *) .player-rail { height: .375rem; }
 .player-preview { @apply pointer-events-none absolute bottom-full -translate-x-1/2 rounded bg-near-black/90 px-2 py-1 font-jetbrains text-xs; }
+
+.player-menu {
+  @apply relative row-start-1 col-start-1 min-h-0 self-end justify-self-end overflow-y-auto overscroll-contain rounded-lg border border-white/15 bg-near-black/95 p-2 text-sm shadow-lg;
+  color-scheme: dark;
+  width: min(19rem, 100% - 2rem);
+  max-height: min(22rem, 100% - 1rem);
+  margin: .5rem 1rem;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  accent-color: var(--color-ice-blue);
+}
+
+.player-menu-title {
+  @apply mb-1 flex items-center justify-between border-b border-white/15 pl-2 pb-1 font-semibold;
+}
+.player-menu-title button { @apply grid size-7 place-items-center rounded hover:bg-white/10; }
+.player-choice {
+  @apply flex w-full cursor-pointer items-center gap-2 rounded px-2 py-2 text-left hover:bg-white/10;
+}
+.player-choice:has(:checked) { @apply bg-ice-blue/15 text-ice-blue; }
+.player-choice:has(:disabled) { @apply cursor-not-allowed text-white/60; }
+.player-choice:has(:focus-visible) { outline: 2px solid var(--color-ice-blue); }
+.player-choice svg { flex: none; }
+.player-settings label { @apply flex min-h-9 items-center justify-between gap-2 px-2; }
+.player-settings p { @apply px-2 py-1; }
+.player-settings input[type=number] { @apply w-20 rounded border border-white/20 bg-white/10 px-2 py-1; }
+.player-settings input[type=range] { width: 42%; }
+.player-settings input[type=color] { @apply h-6 w-10 cursor-pointer; }
+
+@container (height < 20rem) {
+  .player-menu { margin: .25rem .5rem; max-height: calc(100% - .5rem); padding: .375rem; font-size: .75rem; }
+  .player-menu-title { margin: 0; padding-bottom: 0; }
+  .player-choice { padding-block: .375rem; }
+}
 
 @container (width < 40rem) {
   .player-bar { --button-size: 2.375rem; padding: 0 .75rem .75rem; }

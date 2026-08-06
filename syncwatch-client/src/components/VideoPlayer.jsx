@@ -1,5 +1,4 @@
 import Navbar from "./NavBar";
-import { MediaSettings } from "./MediaSettings";
 import { PlayerControls } from "./PlayerControls";
 import { useSubtitles } from "../hooks/useSubtitles";
 import { useMediaTracks } from "../hooks/useMediaTracks";
@@ -64,18 +63,8 @@ export const VideoPlayer = ({ videoRef, roomId, isHost, playbackError, onLeave, 
           }}><Maximize size={18} /></button>
       )}
       </div>
-      {media.loading && <p role="status" className="text-ice-blue text-sm mt-3">{media.loading}</p>}
-      {media.error && <p role="alert" className="text-red-400 text-sm mt-3">{media.error}</p>}
-      <MediaSettings subtitles={subtitles} audio={media.file && (
-        <label className="flex flex-col gap-1 text-xs font-bold">
-          Audio track
-          <select aria-label="Audio track" value={media.selected} disabled={!media.tracks.length} onChange={(event) => media.selectAudio(event.target.value)}
-            className="bg-white border-2 border-black px-2 py-1 text-near-black text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ice-blue">
-            {!media.tracks.length && <option value="">No audio tracks detected</option>}
-            {media.tracks.map((track) => <option key={track.id} value={track.id} disabled={Boolean(track.unsupported)}>{track.label}{track.unsupported ? ` — ${track.unsupported}` : ""}</option>)}
-          </select>
-        </label>
-      )} />
+      {!showCustomControls && media.loading && <p role="status" className="text-ice-blue text-sm mt-3">{media.loading}</p>}
+      {!showCustomControls && (media.error || subtitles.error) && <p role="alert" className="text-red-400 text-sm mt-3">{media.error || subtitles.error}</p>}
     </div>
   );
 };
