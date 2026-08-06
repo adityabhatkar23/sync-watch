@@ -2,10 +2,15 @@ import { useEffect, useRef } from "react";
 import { Check, RotateCcw, Upload, X } from "lucide-react";
 import { subtitleDefaults } from "../lib/subtitles";
 
+function revealChoice(event) {
+  // The browser only scrolls the hidden input into view, which can clip a wrapped label.
+  if (event.target.matches(":focus-visible")) event.currentTarget.scrollIntoView({ block: "nearest" });
+}
+
 function TrackChoice({ group, track, selected, onSelect }) {
   const checked = selected === track.id;
   return (
-    <label className="player-choice">
+    <label className="player-choice" onFocus={revealChoice}>
       <input type="radio" name={group} value={track.id} className="sr-only" checked={checked}
         disabled={Boolean(track.unsupported)} onChange={() => onSelect(track.id)} />
       <span className="min-w-0 flex-1">
@@ -79,7 +84,7 @@ export function MediaSettings({ menu, media, subtitles, onClose }) {
             <p className="p-2 text-xs text-white/65">For unsupported subtitles, load an external text file.</p>
           )}
           {!audio && (
-            <label className="player-choice text-ice-blue">
+            <label className="player-choice text-ice-blue" onFocus={revealChoice}>
               <Upload size={15} /> Load subtitles
               <input aria-label="Load subtitles" type="file" multiple accept=".srt,.vtt,.ass,.ssa" className="sr-only"
                 onChange={(event) => { subtitles.loadFiles(Array.from(event.target.files)); event.target.value = ""; }} />
