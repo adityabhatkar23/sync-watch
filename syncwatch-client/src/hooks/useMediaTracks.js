@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 export function useMediaTracks(videoRef, onReady) {
   const [file, setFile] = useState(null);
+  const [duration, setDuration] = useState(null);
   const [tracks, setTracks] = useState([]);
   const [selected, setSelected] = useState("");
   const [loading, setLoading] = useState("");
@@ -11,6 +12,13 @@ export function useMediaTracks(videoRef, onReady) {
   const onReadyRef = useRef(onReady);
 
   useEffect(() => { onReadyRef.current = onReady; }, [onReady]);
+
+  function onMetadata() {
+    const video = videoRef.current;
+    if (video && video.currentSrc === sessionRef.current?.url && Number.isFinite(video.duration) && video.duration > 0) {
+      setDuration(video.duration);
+    }
+  }
 
   const selectAudio = useCallback(async (id, fallback = false) => {
     const session = sessionRef.current;
@@ -131,6 +139,7 @@ export function useMediaTracks(videoRef, onReady) {
     const session = { file: nextFile, url: URL.createObjectURL(nextFile), media: null, selected: "", remux: null, inspectionController: new AbortController() };
     sessionRef.current = session;
     setFile(nextFile);
+    setDuration(null);
     setTracks([]);
     setSelected("");
     setError("");
@@ -150,6 +159,7 @@ export function useMediaTracks(videoRef, onReady) {
       })]);
       if (sessionRef.current !== session) { media.input.dispose(); return; }
       session.media = media;
+      if (Number.isFinite(media.duration) && media.duration > 0) setDuration(media.duration);
       const nativeTracks = videoRef.current.audioTracks;
       if (nativeTracks?.length === media.tracks.length && videoRef.current.readyState >= 2) {
         for (const track of media.tracks) {
@@ -198,5 +208,5 @@ export function useMediaTracks(videoRef, onReady) {
     if (session?.url) URL.revokeObjectURL(session.url);
   }, []);
 
-  return { file, tracks, selected, selectAudio, loading, error, loadFile, recoverMedia };
+  return { file, duration, onMetadata, tracks, selected, selectAudio, loading, error, loadFile, recoverMedia };
 }

@@ -1,5 +1,6 @@
 const { generateRoomCode, isValidRoomId } = require("./roomCode");
 const { getPlaybackState } = require("./playback");
+const { registerMediaHandler, updateMediaMatches } = require("./mediaMatch");
 const { serverNow } = require("./clock");
 const { randomUUID } = require("crypto");
 
@@ -13,6 +14,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
 
     delete room.users[socket.id];
     delete room.commandSequences[socket.id];
+    room.media.delete(socket.id);
     socket.leave(roomId);
     if (socket.data.roomId === roomId) delete socket.data.roomId;
 
@@ -37,7 +39,8 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
       }
       io.to(roomId).emit("sync-video", getPlaybackState(room.state, roomId, room.generation, room.state.updatedAt));
       console.log(`[host-changed] room ${roomId} → new host ${newHostUserId}`);
-    }
+    } else if (room.mediaHost !== socket.id) return;
+    updateMediaMatches(io, roomId, room);
   }
 
   function leaveAllRooms(socket) {
@@ -48,6 +51,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
 
   function registerRoomHandlers(socket) {
     const { id: userId, username } = socket.user;
+    registerMediaHandler(socket, rooms, io);
 
     socket.on("create-room", () => {
       if (limitRoomCreation(userId)) {
@@ -67,6 +71,8 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
         users: { [socket.id]: userId },
         generation: randomUUID(),
         commandSequences: {},
+        media: new Map(),
+        mediaSequence: 0,
         state: { currentTime: 0, isPlaying: false, playbackRate: 1, updatedAt: serverNow(), revision: 0, hostEpoch: 0 },
       };
 

@@ -2,13 +2,26 @@ import Navbar from "./NavBar";
 import { PlayerControls } from "./PlayerControls";
 import { useSubtitles } from "../hooks/useSubtitles";
 import { useMediaTracks } from "../hooks/useMediaTracks";
+import { useMediaMatch } from "../hooks/useMediaMatch";
 import { useRef } from "react";
 import { Maximize } from "lucide-react";
 
 const customControls = Boolean(window.PointerEvent && Element.prototype.setPointerCapture && HTMLMediaElement.prototype.play);
 
-export const VideoPlayer = ({ videoRef, roomId, isHost, playbackError, onLeave, onEvent, onReady }) => {
+const matchLabels = {
+  "no-file": "No file selected",
+  "no-host-file": "The host hasn’t selected a file",
+  checking: "Checking media samples…",
+  reference: "Your file is the host reference",
+  match: "Samples match the host’s file",
+  similar: "Different samples · Similar duration, possibly another encode",
+  incompatible: "Different durations · Playback may not align",
+  unavailable: "Media comparison unavailable",
+};
+
+export const VideoPlayer = ({ videoRef, roomId, isHost, mediaSession, playbackError, onLeave, onEvent, onReady }) => {
   const media = useMediaTracks(videoRef, onReady);
+  const match = useMediaMatch(mediaSession, media.file, media.duration);
   const subtitles = useSubtitles(videoRef, media.file);
   const playerRef = useRef(null);
   const showCustomControls = customControls && Boolean(media.file);
@@ -34,13 +47,16 @@ export const VideoPlayer = ({ videoRef, roomId, isHost, playbackError, onLeave, 
       )}
       <style>{`.syncwatch-video::cue { font-size: ${subtitles.settings.size}%; color: ${subtitles.settings.color}; background-color: rgba(0, 0, 0, ${subtitles.settings.opacity / 100}); }`}</style>
       <div ref={playerRef} className="syncwatch-player relative w-full max-w-4xl bg-black rounded-2xl">
+      <span aria-live="polite" className="pointer-events-none absolute inset-x-0 bottom-full mb-1 text-center text-xs text-ice-blue">
+        {matchLabels[match]}
+      </span>
       <video
         className="syncwatch-video md:h-[500px] w-full rounded-2xl"
         ref={videoRef}
         controls={!showCustomControls}
         controlsList="nofullscreen"
         playsInline
-        onLoadedMetadata={() => onReady("metadata")}
+        onLoadedMetadata={() => { media.onMetadata(); onReady("metadata"); }}
         onCanPlay={() => onReady("canplay")}
         onPlaying={() => onReady("playing")}
         onWaiting={() => onReady("waiting")}
