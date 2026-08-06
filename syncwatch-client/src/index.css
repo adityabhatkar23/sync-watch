@@ -25,6 +25,64 @@
   max-height: 100vh;
 }
 
+.player-overlay { border-radius: inherit; }
+
+.player-overlay :focus-visible {
+  outline: 2px solid var(--color-ice-blue);
+  outline-offset: 3px;
+}
+
+.player-feedback {
+  @apply pointer-events-none absolute inset-x-5 top-1/2 flex -translate-y-1/2 justify-center text-center text-sm;
+}
+
+.player-feedback p { @apply max-w-md rounded bg-near-black/85 px-4 py-2.5; }
+
+.player-bar {
+  position: absolute;
+  inset: auto 0 0;
+  display: grid;
+  grid-template-columns: auto auto auto 1fr;
+  align-items: center;
+  padding: 3.5rem 1.25rem 1rem;
+  background: linear-gradient(transparent, #000a 45%, #000e);
+}
+
+.player-control {
+  @apply relative inline-flex size-11 shrink-0 items-center justify-center rounded transition-colors hover:bg-white/10 hover:text-ice-blue disabled:cursor-not-allowed disabled:bg-transparent disabled:text-accent-white/45 motion-reduce:transition-none;
+}
+
+.player-control svg { width: 1.35rem; height: 1.35rem; }
+.player-transport .player-control svg { width: 1.55rem; height: 1.55rem; }
+.player-transport span { position: absolute; top: 17px; font: bold 9px/12px sans-serif; }
+.player-volume { margin-left: .35rem; }
+.player-time { @apply ml-5 whitespace-nowrap py-3 font-jetbrains text-xs font-medium tabular-nums hover:text-ice-blue; }
+.player-timeline {
+  @apply relative col-span-full row-start-1 mx-2 flex h-8 touch-none select-none items-center;
+}
+.player-rail { @apply relative h-1 w-full rounded bg-white/30 transition-[height] motion-reduce:transition-none; }
+.player-timeline:is(:hover,:focus-visible,.player-overlay[data-scrubbing=true] *) .player-rail { height: .375rem; }
+.player-preview { @apply pointer-events-none absolute bottom-full -translate-x-1/2 rounded bg-near-black/90 px-2 py-1 font-jetbrains text-xs; }
+
+@media (max-width: 740px) {
+  .player-bar { padding: 1.5rem .5rem .35rem; }
+  .player-volume { margin-left: 0; }
+  .player-volume input { width: 4rem; }
+  .player-time { font-size: .675rem; margin-left: .5rem; }
+}
+
+@media (max-width: 460px) {
+  .player-bar { grid-template-columns: auto 1fr auto; }
+  .player-time { grid-row: 1; grid-column: 1 / -1; text-align: left; padding: 0; }
+  .player-timeline { grid-row: 2; }
+  .player-volume input { width: min(4rem, 13vw); }
+}
+
+.player-bar[data-subtitles=true] {
+  bottom: 20%;
+  background: linear-gradient(transparent, #000a 45%, #000b 75%, transparent);
+}
+
 @layer utilities {
   .animate-fade {
     animation: fadeText 2.5s ease;

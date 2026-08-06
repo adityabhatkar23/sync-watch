@@ -1,15 +1,18 @@
 import Navbar from "./NavBar";
 import { MediaSettings } from "./MediaSettings";
+import { PlayerControls } from "./PlayerControls";
 import { useSubtitles } from "../hooks/useSubtitles";
 import { useMediaTracks } from "../hooks/useMediaTracks";
 import { useRef } from "react";
 import { Maximize } from "lucide-react";
 
+const customControls = Boolean(window.PointerEvent && Element.prototype.setPointerCapture && HTMLMediaElement.prototype.play);
 
 export const VideoPlayer = ({ videoRef, roomId, isHost, playbackError, onLeave, onEvent, onReady }) => {
   const media = useMediaTracks(videoRef, onReady);
   const subtitles = useSubtitles(videoRef, media.file);
   const playerRef = useRef(null);
+  const showCustomControls = customControls && Boolean(media.file);
   const handleFileChange = (e) => {
     const file = e.target.files[0];
     if (!file) return;
@@ -35,7 +38,7 @@ export const VideoPlayer = ({ videoRef, roomId, isHost, playbackError, onLeave, 
       <video
         className="syncwatch-video md:h-[500px] w-full rounded-2xl"
         ref={videoRef}
-        controls
+        controls={!showCustomControls}
         controlsList="nofullscreen"
         playsInline
         onLoadedMetadata={() => onReady("metadata")}
@@ -50,11 +53,16 @@ export const VideoPlayer = ({ videoRef, roomId, isHost, playbackError, onLeave, 
         onSeeked={() => onEvent("seek")}
         onRateChange={() => onEvent("rate")}
       />
-      <button type="button" aria-label="Fullscreen" className="absolute top-3 right-3 bg-near-black/70 text-accent-white p-2 rounded focus-visible:outline-2 focus-visible:outline-ice-blue"
-        onClick={() => {
-          const action = document.fullscreenElement ? document.exitFullscreen() : playerRef.current.requestFullscreen?.();
-          action?.catch(() => subtitles.setError("Fullscreen is unavailable in this browser."));
-        }}><Maximize size={18} /></button>
+      {showCustomControls ? (
+        <PlayerControls videoRef={videoRef} playerRef={playerRef} media={media} isHost={isHost}
+          playbackError={playbackError} hasSubtitles={Boolean(subtitles.active)} />
+      ) : (
+        <button type="button" aria-label="Fullscreen" className="absolute top-3 right-3 bg-near-black/70 text-accent-white p-2 rounded focus-visible:outline-2 focus-visible:outline-ice-blue"
+          onClick={() => {
+            const action = document.fullscreenElement ? document.exitFullscreen() : playerRef.current.requestFullscreen?.();
+            action?.catch(() => subtitles.setError("Fullscreen is unavailable in this browser."));
+          }}><Maximize size={18} /></button>
+      )}
       </div>
       {media.loading && <p role="status" className="text-ice-blue text-sm mt-3">{media.loading}</p>}
       {media.error && <p role="alert" className="text-red-400 text-sm mt-3">{media.error}</p>}
