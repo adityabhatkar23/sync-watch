@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { driftThresholds, expectedPlaybackTime, newerPlaybackState, playbackCorrection, validPlaybackState } from "../lib/playbackSync";
 
+function isFutureSnapshot(state, now) {
+  return now !== null && state?.updatedAt > now + 5000;
+}
+
 export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNow, estimateRef }) {
   const videoRef = useRef(null);
   const syncingRef = useRef({});
@@ -19,6 +23,14 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
   const lastRequestRef = useRef(0);
   const syncDiagnostics = useRef({ rtt: null, clockOffset: null, drift: null, mode: "idle", hardSeeks: 0, revision: null });
   const [playbackError, setPlaybackError] = useState("");
+
+  // A pre-clock snapshot can otherwise block valid revisions with earlier timestamps.
+  const discardFutureSnapshot = useCallback((now) => {
+    if (!sessionRef.current.reconnecting || !isFutureSnapshot(authoritativeRef.current, now)) return false;
+    authoritativeRef.current = null;
+    pendingSyncRef.current = null;
+    return true;
+  }, []);
 
   const onVideoReady = useCallback((periodic = false) => {
     const video = videoRef.current;
@@ -75,6 +87,7 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
 
     const session = sessionRef.current;
     const serverTime = serverNow();
+    if (discardFutureSnapshot(serverTime)) return;
     const needsClock = state.isPlaying && serverTime === null;
     // The join snapshot precedes room confirmation and can already be behind the playing video.
     if (session.reconnecting && (session.confirmedAt === undefined || state.hostEpoch < session.hostEpoch ||
@@ -142,7 +155,7 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
       if (!video.paused) syncingRef.current.pause = true;
       video.pause();
     }
-  }, [clientNow, serverNow, estimateRef]);
+  }, [clientNow, serverNow, estimateRef, discardFutureSnapshot]);
 
   const receiveVideoSync = useCallback((payload) => {
     if (!validPlaybackState(payload) || !sessionRef.current.accepting) return;
@@ -151,9 +164,10 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
       if (session.awaiting || obsoleteGenerationsRef.current.includes(payload.generation) ||
         (session.roomId && session.roomId !== payload.roomId) ||
         (session.generation && session.generation !== payload.generation) ||
-        payload.hostEpoch < session.hostEpoch || !newerPlaybackState(authoritativeRef.current, payload)) return;
+        payload.hostEpoch < session.hostEpoch) return;
       const now = serverNow();
-      if (now !== null && payload.updatedAt > now + 5000) return;
+      discardFutureSnapshot(now);
+      if (isFutureSnapshot(payload, now) || !newerPlaybackState(authoritativeRef.current, payload)) return;
       session.roomId = payload.roomId;
       session.generation = payload.generation;
       session.hostEpoch = payload.hostEpoch;
@@ -178,7 +192,7 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
     };
     nominalRateRef.current = payload.playbackRate || 1;
     onVideoReady(Boolean(payload.reconciliation && previous?.revision === payload.revision));
-  }, [onVideoReady, socketRef, serverNow, clientNow]);
+  }, [onVideoReady, socketRef, serverNow, clientNow, discardFutureSnapshot]);
 
   const emitVideoEvent = useCallback((type) => {
     const socket = socketRef.current;
