@@ -55,7 +55,7 @@ export const VideoPlayer = ({ videoRef, roomId, isHost, playbackError, onLeave, 
       />
       {showCustomControls ? (
         <PlayerControls videoRef={videoRef} playerRef={playerRef} media={media} isHost={isHost}
-          playbackError={playbackError} hasSubtitles={Boolean(subtitles.active)} />
+          playbackError={playbackError} subtitles={subtitles} />
       ) : (
         <button type="button" aria-label="Fullscreen" className="absolute top-3 right-3 bg-near-black/70 text-accent-white p-2 rounded focus-visible:outline-2 focus-visible:outline-ice-blue"
           onClick={() => {

@@ -25,7 +25,13 @@
   max-height: 100vh;
 }
 
-.player-overlay { border-radius: inherit; }
+.player-overlay {
+  container-type: size;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  border-radius: inherit;
+}
 
 .player-overlay :focus-visible {
   outline: 2px solid var(--color-ice-blue);
@@ -33,54 +39,69 @@
 }
 
 .player-feedback {
-  @apply pointer-events-none absolute inset-x-5 top-1/2 flex -translate-y-1/2 justify-center text-center text-sm;
+  @apply pointer-events-none absolute inset-x-5 top-1/2 z-10 flex -translate-y-1/2 justify-center text-center text-sm;
 }
 
 .player-feedback p { @apply max-w-md rounded bg-near-black/85 px-4 py-2.5; }
 
 .player-bar {
-  position: absolute;
-  inset: auto 0 0;
+  --button-size: 2.625rem;
+  position: relative;
+  grid-row: 2;
   display: grid;
-  grid-template-columns: auto auto auto 1fr;
+  grid-template-columns: auto auto auto minmax(0, 1fr);
   align-items: center;
-  padding: 3.5rem 1.25rem 1rem;
-  background: linear-gradient(transparent, #000a 45%, #000e);
+  padding: 0 1rem .875rem;
+  background: linear-gradient(transparent, #0009 40%, #000c);
+  transition: opacity 180ms ease;
+}
+
+.player-overlay[data-visible=false] .player-bar {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .player-control {
-  @apply relative inline-flex size-11 shrink-0 items-center justify-center rounded transition-colors hover:bg-white/10 hover:text-ice-blue disabled:cursor-not-allowed disabled:bg-transparent disabled:text-accent-white/45 motion-reduce:transition-none;
+  @apply relative inline-flex shrink-0 items-center justify-center rounded transition-colors hover:bg-white/10 hover:text-ice-blue disabled:cursor-not-allowed disabled:bg-transparent disabled:text-accent-white/45 motion-reduce:transition-none;
+  width: var(--button-size);
+  height: var(--button-size);
 }
 
-.player-control svg { width: 1.35rem; height: 1.35rem; }
-.player-transport .player-control svg { width: 1.55rem; height: 1.55rem; }
-.player-transport span { position: absolute; top: 17px; font: bold 9px/12px sans-serif; }
-.player-volume { margin-left: .35rem; }
-.player-time { @apply ml-5 whitespace-nowrap py-3 font-jetbrains text-xs font-medium tabular-nums hover:text-ice-blue; }
+.player-control svg { width: min(1.35rem, 55%); height: auto; }
+.player-transport .player-control svg { width: min(1.5rem, 64%); }
+.player-transport span { position: absolute; translate: 0 10%; font: bold min(9px, 2.5cqw)/1 sans-serif; }
+.player-volume { margin-left: .25rem; }
+.player-time {
+  @apply ml-4 whitespace-nowrap font-jetbrains text-xs font-medium tabular-nums hover:text-ice-blue;
+  height: var(--button-size);
+}
 .player-timeline {
-  @apply relative col-span-full row-start-1 mx-2 flex h-8 touch-none select-none items-center;
+  @apply relative col-span-full row-start-1 mx-1 flex h-7 touch-none select-none items-center;
 }
 .player-rail { @apply relative h-1 w-full rounded bg-white/30 transition-[height] motion-reduce:transition-none; }
 .player-timeline:is(:hover,:focus-visible,.player-overlay[data-scrubbing=true] *) .player-rail { height: .375rem; }
 .player-preview { @apply pointer-events-none absolute bottom-full -translate-x-1/2 rounded bg-near-black/90 px-2 py-1 font-jetbrains text-xs; }
 
-@media (max-width: 740px) {
-  .player-bar { padding: 1.5rem .5rem .35rem; }
+@container (width < 40rem) {
+  .player-bar { --button-size: 2.375rem; padding: 0 .75rem .75rem; }
   .player-volume { margin-left: 0; }
   .player-volume input { width: 4rem; }
   .player-time { font-size: .675rem; margin-left: .5rem; }
 }
 
-@media (max-width: 460px) {
-  .player-bar { grid-template-columns: auto 1fr auto; }
-  .player-time { grid-row: 1; grid-column: 1 / -1; text-align: left; padding: 0; }
-  .player-timeline { grid-row: 2; }
-  .player-volume input { width: min(4rem, 13vw); }
+@container (width < 34rem) {
+  .player-bar {
+    --button-size: min(2.5rem, 9.5cqw);
+    padding-inline: 3cqw;
+    grid-template-columns: auto auto 1fr;
+  }
+  .player-time { grid-row: 1; grid-column: 1 / -1; justify-self: start; height: auto; margin-left: .25rem; }
+  .player-timeline { grid-row: 2; height: 1.5rem; }
+  .player-volume input { width: min(3.75rem, 14cqw); }
 }
 
-.player-bar[data-subtitles=true] {
-  bottom: 20%;
-  background: linear-gradient(transparent, #000a 45%, #000b 75%, transparent);
+@media (prefers-reduced-motion: reduce) {
+  .player-bar { transition: none; }
 }
 
 @layer utilities {

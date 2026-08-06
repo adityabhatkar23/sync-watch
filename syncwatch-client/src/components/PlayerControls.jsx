@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Maximize, Minimize, Pause, Play, RotateCcw, RotateCw, Volume1, Volume2, VolumeX } from "lucide-react";
 import { PlaybackTimeline } from "./PlaybackTimeline";
 
@@ -41,7 +41,71 @@ function Volume({ videoRef }) {
   );
 }
 
-export function PlayerControls({ videoRef, playerRef, media, isHost, playbackError, hasSubtitles }) {
+function useControlVisibility(playerRef, pinned) {
+  const [idle, setIdle] = useState(false);
+  useEffect(() => {
+    const player = playerRef.current;
+    let timer;
+    const reveal = () => {
+      clearTimeout(timer);
+      setIdle(false);
+      if (!pinned) timer = setTimeout(() => {
+        if (!player.querySelector(":focus-visible, :active")) setIdle(true);
+      }, 3000);
+    };
+    const events = ["pointermove", "pointerdown", "pointerup", "pointercancel", "keydown", "focusin", "focusout", "fullscreenchange"];
+    reveal();
+    for (const name of events) player.addEventListener(name, reveal);
+    return () => {
+      clearTimeout(timer);
+      for (const name of events) player.removeEventListener(name, reveal);
+    };
+  }, [playerRef, pinned]);
+  return pinned || !idle;
+}
+
+function useCaptionClearance(videoRef, barRef, visible, fontSize) {
+  useEffect(() => {
+    if (!visible) return;
+    const video = videoRef.current;
+    const bar = barRef.current;
+    const track = Array.from(video.textTracks).find((item) => item.label === "SyncWatch subtitles");
+    if (!track) return;
+
+    // Negative WebVTT lines count up from the bottom. Only move active, auto-positioned cues.
+    const positioned = new Set();
+    const update = () => {
+      const active = new Set(track.activeCues || []);
+      for (const cue of positioned) {
+        if (!active.has(cue)) {
+          cue.line = "auto";
+          positioned.delete(cue);
+        }
+      }
+      if (!active.size || !video.clientHeight) return;
+      // Native WebVTT uses 5% of the video height as its base font size.
+      const lineHeight = video.clientHeight * 0.05 * fontSize / 100;
+      const line = -1 - Math.ceil(bar.offsetHeight / lineHeight);
+      for (const cue of active) {
+        if (cue.vertical || (cue.line !== "auto" && !positioned.has(cue))) continue;
+        if (cue.line !== line) cue.line = line;
+        positioned.add(cue);
+      }
+    };
+    const observer = new ResizeObserver(update);
+    observer.observe(bar);
+    observer.observe(video);
+    track.addEventListener("cuechange", update);
+    update();
+    return () => {
+      observer.disconnect();
+      track.removeEventListener("cuechange", update);
+      for (const cue of positioned) cue.line = "auto";
+    };
+  }, [videoRef, barRef, visible, fontSize]);
+}
+
+export function PlayerControls({ videoRef, playerRef, media, isHost, playbackError, subtitles }) {
   const [paused, setPaused] = useState(true);
   const [ended, setEnded] = useState(false);
   const [ready, setReady] = useState(false);
@@ -49,6 +113,10 @@ export function PlayerControls({ videoRef, playerRef, media, isHost, playbackErr
   const [fullscreen, setFullscreen] = useState(false);
   const [scrubbing, setScrubbing] = useState(false);
   const [error, setError] = useState("");
+  const barRef = useRef(null);
+  const revealOnly = useRef(false);
+  const visible = useControlVisibility(playerRef, paused || waiting || scrubbing || Boolean(media.loading));
+  useCaptionClearance(videoRef, barRef, visible && subtitles.active?.format === "vtt", subtitles.settings.size);
   const enabled = isHost && ready && !media.loading;
   const resume = !isHost && paused && /press play/i.test(playbackError || media.error);
 
@@ -107,12 +175,13 @@ export function PlayerControls({ videoRef, playerRef, media, isHost, playbackErr
   const feedback = error || (fullscreen && (media.error || playbackError));
   const status = media.loading ? fullscreen && media.loading : waiting && "Buffering…";
   return (
-    <div className="player-overlay absolute inset-0 z-10 overflow-hidden text-accent-white" data-scrubbing={scrubbing}>
-      <div className="absolute inset-0" onClick={toggle} />
+    <div className="player-overlay absolute inset-0 overflow-hidden text-accent-white" data-visible={visible} data-scrubbing={scrubbing}>
+      <div className="absolute inset-0" onPointerDownCapture={() => { revealOnly.current = !visible; }}
+        onClick={() => { if (!revealOnly.current) toggle(); }} />
       <div className="player-feedback">
         {feedback ? <p role="alert">{feedback}</p> : status && <p role="status">{status}</p>}
       </div>
-      <div className="player-bar" data-subtitles={hasSubtitles}>
+      <div ref={barRef} className="player-bar">
         <div className="player-transport flex items-center">
           <Control label={ended ? "Replay" : paused ? "Play" : "Pause"} disabled={!enabled && !resume} onClick={toggle}>
             {ended ? <RotateCcw /> : paused ? <Play fill="currentColor" /> : <Pause fill="currentColor" />}
