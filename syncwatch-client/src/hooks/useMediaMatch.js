@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { roomSample, sampleMedia } from "../lib/mediaSample";
+import { roomSample } from "../lib/mediaSample";
+import { localSample } from "../lib/mediaPreferences";
 
-export function useMediaMatch(session, file, duration, status) {
+export function useMediaMatch(session, file, duration, status, preferences) {
   const [sample, setSample] = useState(null);
   const [match, setMatch] = useState(null);
   const nextSend = useRef(0);
   const readiness = useRef({});
-  const id = sample?.file === file ? sample.id : undefined;
+  const id = preferences === undefined ? (sample?.file === file ? sample.id : undefined) : preferences?.id;
   const seconds = id && duration > 0 && duration <= 604800 ? Math.max(1, Math.round(duration)) : null;
 
   useEffect(() => {
@@ -15,21 +16,17 @@ export function useMediaMatch(session, file, duration, status) {
   }, [status]);
 
   useEffect(() => {
-    if (!file) return;
+    if (!file || preferences !== undefined) return;
     const controller = new AbortController();
-    const timeout = setTimeout(() => {
-      controller.abort();
-      setSample({ file, id: null });
-    }, 10000);
-    sampleMedia(file, controller.signal).catch(() => null).then((id) => {
-      clearTimeout(timeout);
-      if (!controller.signal.aborted) setSample({ file, id });
+    let cancelled = false;
+    localSample(file, controller).then((id) => {
+      if (!cancelled) setSample({ file, id });
     });
     return () => {
-      clearTimeout(timeout);
+      cancelled = true;
       controller.abort();
     };
-  }, [file]);
+  }, [file, preferences]);
 
   useEffect(() => {
     if (!session || !file) return;

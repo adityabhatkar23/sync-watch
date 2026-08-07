@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { preferredTrack, savePreferences, trackKey } from "../lib/mediaPreferences";
 import { createSubtitleCue, decodeSubtitle, parseSubtitles, subtitleDefaults, subtitleLimits } from "../lib/subtitles";
 
-export function useSubtitles(videoRef, file) {
+export function useSubtitles(videoRef, file, preferences) {
   const [tracks, setTracks] = useState([]);
   const [selected, setSelected] = useState("");
-  const [settings, setSettings] = useState(subtitleDefaults);
+  const [choice, setChoice] = useState({ settings: subtitleDefaults });
+  const settings = choice.preferences === preferences ? choice.settings : preferences?.settings || choice.settings;
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [loadingEmbedded, setLoadingEmbedded] = useState("");
@@ -19,6 +21,20 @@ export function useSubtitles(videoRef, file) {
     : selectedTrack, [selectedTrack, embedded, selected]);
 
   useEffect(() => () => { generationRef.current++; }, []);
+
+  function changeSettings(update) {
+    const next = typeof update === "function" ? update(settings) : update;
+    setChoice({ preferences, settings: next });
+    savePreferences(preferences?.id, { settings: next });
+  }
+
+  function selectTrack(id) {
+    const track = tracks.find((track) => track.id === id && (!track.file || track.file === file));
+    if (id && (!track || track.unsupported)) return;
+    setSelected(id);
+    const subtitle = id ? trackKey(track) : "off";
+    if (subtitle) savePreferences(preferences?.id, { subtitle });
+  }
 
   async function loadFiles(files) {
     const generation = ++generationRef.current;
@@ -49,7 +65,7 @@ export function useSubtitles(videoRef, file) {
   }
 
   useEffect(() => {
-    if (!file) return undefined;
+    if (!file || preferences === null) return undefined;
     const controller = new AbortController();
     const { signal } = controller;
     import("../lib/mediaSubtitles").then(async ({ inspectEmbeddedSubtitles }) => {
@@ -59,7 +75,9 @@ export function useSubtitles(videoRef, file) {
       setEmbedded(null);
       setSelected((previous) => {
         if (previous && !previous.startsWith("embedded-")) return previous;
-        return embeddedTracks.find((track) => !track.unsupported && track.forced)?.id ||
+        if (preferences?.subtitle === "off") return "";
+        return preferredTrack(embeddedTracks, preferences?.subtitle)?.id ||
+          embeddedTracks.find((track) => !track.unsupported && track.forced)?.id ||
           embeddedTracks.find((track) => !track.unsupported && track.default)?.id || "";
       });
     }).catch((err) => {
@@ -70,7 +88,7 @@ export function useSubtitles(videoRef, file) {
       }
     });
     return () => controller.abort();
-  }, [file]);
+  }, [file, preferences]);
 
   useEffect(() => {
     if (!selectedTrack?.load || selectedTrack.unsupported) return undefined;
@@ -203,5 +221,5 @@ export function useSubtitles(videoRef, file) {
     });
   }, [settings.delay, videoRef]);
 
-  return { tracks, selected, setSelected, active, settings, setSettings, error, loading: loading || (Boolean(selected) && loadingEmbedded === selected), loadFiles, setError };
+  return { tracks, selected, setSelected: selectTrack, active, settings, setSettings: changeSettings, error, loading: loading || (Boolean(selected) && loadingEmbedded === selected), loadFiles, setError };
 }

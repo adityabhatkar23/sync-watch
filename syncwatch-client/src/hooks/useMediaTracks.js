@@ -1,8 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { autoplayBlockedMessage } from "../lib/playbackSync";
+import { localSample, preferredTrack, readPreferences, savePreferences, trackKey, watchProgress } from "../lib/mediaPreferences";
+
+function startProgress(session, video) {
+  if (!session.preferences?.id) return;
+  const url = session.remux?.url || session.url;
+  session.stopProgress = watchProgress(video, session.preferences.id, () => video.currentSrc === url);
+}
 
 export function useMediaTracks(videoRef, onReady) {
   const [file, setFile] = useState(null);
+  const [preferences, setPreferences] = useState(null);
   const [duration, setDuration] = useState(null);
   const [tracks, setTracks] = useState([]);
   const [selected, setSelected] = useState("");
@@ -14,6 +22,13 @@ export function useMediaTracks(videoRef, onReady) {
 
   useEffect(() => { onReadyRef.current = onReady; }, [onReady]);
 
+  function isCurrent() {
+    const session = sessionRef.current;
+    const video = videoRef.current;
+    return session && session.preferences === preferences && !operationRef.current &&
+      video?.currentSrc === (session.remux?.url || session.url) && video.src === video.currentSrc;
+  }
+
   function onMetadata() {
     const video = videoRef.current;
     if (video && video.currentSrc === sessionRef.current?.url && Number.isFinite(video.duration) && video.duration > 0) {
@@ -21,20 +36,25 @@ export function useMediaTracks(videoRef, onReady) {
     }
   }
 
-  const selectAudio = useCallback(async (id, fallback = false) => {
+  const selectAudio = useCallback(async (id, reason = "user") => {
     const session = sessionRef.current;
     const video = videoRef.current;
     if (!session?.media || !video) return;
+    const fallback = reason === "fallback";
     const track = session.media.tracks.find((track) => track.id === id);
     if (track?.unsupported || (!track && !fallback)) return;
+    function selected() {
+      session.selected = id;
+      setSelected(id);
+      if (reason === "user") savePreferences(session.preferences?.id, { audio: trackKey(track) });
+    }
     const nativeTracks = video.audioTracks;
     if (!session.remux && nativeTracks?.length === session.media.tracks.length && track) {
       const previous = Array.from(nativeTracks).map((track) => track.enabled);
       try {
         Array.from(nativeTracks).forEach((native, index) => { native.enabled = index === track.track.number - 1; });
         if (Array.from(nativeTracks).filter((track) => track.enabled).length !== 1) throw new Error("Audio selection failed");
-        session.selected = id;
-        setSelected(id);
+        selected();
         setError("");
         return;
       } catch {
@@ -43,6 +63,8 @@ export function useMediaTracks(videoRef, onReady) {
     }
     const old = operationRef.current;
     const snapshot = old?.snapshot || { time: video.currentTime, playing: !video.paused, rate: video.playbackRate, volume: video.volume, muted: video.muted };
+    session.stopProgress?.();
+    session.stopProgress = null;
     old?.controller.abort();
     const controller = new AbortController();
     const operation = { controller, snapshot };
@@ -96,8 +118,7 @@ export function useMediaTracks(videoRef, onReady) {
         }
       }
       controller.signal.throwIfAborted();
-      session.selected = id;
-      setSelected(id);
+      selected();
     } catch (err) {
       if (controller.signal.aborted || sessionRef.current !== session) return;
       playback?.dispose();
@@ -121,6 +142,7 @@ export function useMediaTracks(videoRef, onReady) {
     } finally {
       if (operationRef.current === operation && sessionRef.current === session) {
         operationRef.current = null;
+        startProgress(session, video);
         setLoading("");
         onReadyRef.current("sourceready");
       }
@@ -130,16 +152,22 @@ export function useMediaTracks(videoRef, onReady) {
   const loadFile = useCallback(async (nextFile) => {
     if (!nextFile || !videoRef.current) return;
     const previous = sessionRef.current;
+    previous?.stopProgress?.();
     operationRef.current?.controller.abort();
     operationRef.current = null;
     previous?.media?.input.dispose();
+    previous?.sampleController.abort();
     previous?.inspectionController?.abort();
     previous?.remuxController?.abort();
     previous?.remux?.dispose();
     if (previous?.url) URL.revokeObjectURL(previous.url);
-    const session = { file: nextFile, url: URL.createObjectURL(nextFile), media: null, selected: "", remux: null, inspectionController: new AbortController() };
+    const session = {
+      file: nextFile, url: URL.createObjectURL(nextFile), media: null, selected: "", remux: null,
+      inspectionController: new AbortController(), sampleController: new AbortController(),
+    };
     sessionRef.current = session;
     setFile(nextFile);
+    setPreferences(null);
     setDuration(null);
     setTracks([]);
     setSelected("");
@@ -147,6 +175,12 @@ export function useMediaTracks(videoRef, onReady) {
     setLoading("Detecting media tracks…");
     onReadyRef.current("filechange");
     videoRef.current.src = session.url;
+    const sampling = localSample(nextFile, session.sampleController).then((id) => {
+      if (sessionRef.current !== session) return;
+      session.preferences = readPreferences(id);
+      setPreferences(session.preferences);
+      if (!operationRef.current) startProgress(session, videoRef.current);
+    });
     let timeout;
     try {
       const { inspectMedia } = await import("../lib/mediaTracks");
@@ -169,18 +203,23 @@ export function useMediaTracks(videoRef, onReady) {
         }
       }
       const mime = await media.input.getMimeType();
+      if (media.tracks.length > 1) await sampling;
       if (sessionRef.current !== session) return;
+      session.inspected = true;
       setTracks(media.tracks);
       const active = media.tracks.find((track) => track.default) || media.tracks[0];
+      const preferred = preferredTrack(media.tracks, session.preferences?.audio);
       session.selected = active?.id || "";
       setSelected(session.selected);
       if (videoRef.current.error || !videoRef.current.canPlayType(mime)) {
-        const playable = active?.format ? active : media.tracks.find((track) => track.format);
+        const playable = preferred?.format ? preferred : active?.format ? active : media.tracks.find((track) => track.format);
         if (playable || media.silentFormat) {
           setLoading("");
-          await selectAudio(playable?.id || "", true);
+          await selectAudio(playable?.id || "", "fallback");
           if (sessionRef.current === session && !playable && media.tracks.length) setError("No audio codec in this file is supported by this browser. Playing video without audio.");
         } else setError("The video or audio codec in this file is unsupported by this browser.");
+      } else if (preferred && preferred !== active) {
+        await selectAudio(preferred.id, "restore");
       }
     } catch (err) {
       if (sessionRef.current === session) setError(`Unable to detect media tracks. ${err.message}`);
@@ -192,22 +231,24 @@ export function useMediaTracks(videoRef, onReady) {
 
   const recoverMedia = useCallback(() => {
     const session = sessionRef.current;
-    if (!session?.media || session.remux || operationRef.current) return;
+    if (!session?.inspected || session.remux || operationRef.current) return;
     const track = session.media.tracks.find((track) => track.id === session.selected && track.format) || session.media.tracks.find((track) => track.format);
-    if (track || session.media.silentFormat) selectAudio(track?.id || "", true);
+    if (track || session.media.silentFormat) selectAudio(track?.id || "", "fallback");
   }, [selectAudio]);
 
   useEffect(() => () => {
     const session = sessionRef.current;
+    session?.stopProgress?.();
     sessionRef.current = null;
     operationRef.current?.controller.abort();
     operationRef.current = null;
     session?.media?.input.dispose();
+    session?.sampleController.abort();
     session?.inspectionController?.abort();
     session?.remuxController?.abort();
     session?.remux?.dispose();
     if (session?.url) URL.revokeObjectURL(session.url);
   }, []);
 
-  return { file, duration, onMetadata, tracks, selected, selectAudio, loading, error, loadFile, recoverMedia };
+  return { file, preferences, isCurrent, duration, onMetadata, tracks, selected, selectAudio, loading, error, loadFile, recoverMedia };
 }
