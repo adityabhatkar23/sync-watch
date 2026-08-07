@@ -54,7 +54,7 @@ export const VideoPlayer = ({ videoRef, roomId, isHost, mediaSession, readiness,
         </p>
       )}
       <style>{`.syncwatch-video::cue { font-size: ${subtitles.settings.size}%; color: ${subtitles.settings.color}; background-color: rgba(0, 0, 0, ${subtitles.settings.opacity / 100}); }`}</style>
-      <div ref={playerRef} className="syncwatch-player relative w-full max-w-4xl bg-black rounded-2xl">
+      <div ref={playerRef} className="syncwatch-player relative w-full max-w-4xl bg-black">
       <div className="absolute inset-x-0 bottom-full z-20 mb-1 flex items-center justify-center gap-2 text-xs text-ice-blue">
         <span aria-live="polite" className="truncate" title={matchLabels[match]}>{matchLabels[match]}</span>
         {readiness && <details className="shrink-0" onKeyDown={(event) => {
@@ -80,7 +80,7 @@ export const VideoPlayer = ({ videoRef, roomId, isHost, mediaSession, readiness,
         </details>}
       </div>
       <video
-        className="syncwatch-video md:h-[500px] w-full rounded-2xl"
+        className="syncwatch-video md:h-[500px] w-full"
         ref={videoRef}
         controls={!showCustomControls}
         controlsList="nofullscreen"
@@ -101,7 +101,7 @@ export const VideoPlayer = ({ videoRef, roomId, isHost, mediaSession, readiness,
         <PlayerControls videoRef={videoRef} playerRef={playerRef} media={media} isHost={isHost}
           resumeHost={status === "ready" ? resumeHost : null} playbackError={playbackError} subtitles={subtitles} />
       ) : (
-        <button type="button" aria-label="Fullscreen" className="absolute top-3 right-3 bg-near-black/70 text-accent-white p-2 rounded focus-visible:outline-2 focus-visible:outline-ice-blue"
+        <button type="button" aria-label="Fullscreen" className="absolute top-3 right-3 bg-near-black text-accent-white p-2 hover:text-ice-blue focus-visible:outline-2 focus-visible:outline-ice-blue"
           onClick={() => {
             const action = document.fullscreenElement ? document.exitFullscreen() : playerRef.current.requestFullscreen?.();
             action?.catch(() => subtitles.setError("Fullscreen is unavailable in this browser."));

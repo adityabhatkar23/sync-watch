@@ -118,9 +118,9 @@ export function PlaybackTimeline({ videoRef, file, enabled, seek, onScrub }) {
           }
         }}>
         <div className="player-rail">
-          {ranges.map((range, index) => <span key={index} className="absolute h-full bg-white/35" style={range} />)}
+          {ranges.map((range, index) => <span key={index} className="absolute h-full bg-accent-white/35" style={range} />)}
           <span className="absolute h-full bg-ice-blue" style={{ width: `${duration ? Math.min(100, shown / duration * 100) : 0}%` }}>
-            {duration > 0 && <span className="absolute right-0 top-1/2 size-3 -translate-y-1/2 translate-x-1/2 rounded-full bg-ice-blue shadow" />}
+            {duration > 0 && <span className="absolute right-0 top-1/2 size-3 -translate-y-1/2 translate-x-1/2 bg-ice-blue outline outline-near-black" />}
           </span>
         </div>
         {target !== null && <span className="player-preview" style={{ "--position": `${target / duration * 100}%` }}>

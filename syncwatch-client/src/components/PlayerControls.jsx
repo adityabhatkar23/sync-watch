@@ -243,9 +243,9 @@ export function PlayerControls({ videoRef, playerRef, media, isHost, resumeHost,
         {feedback ? <p role="alert">{feedback}</p> : status ? <p role="status">{status}</p> : position > 0 && (
           <p role="status" className="pointer-events-auto">
             Continue watching from {String(Math.floor(position / 60)).padStart(2, "0")}:{String(Math.floor(position % 60)).padStart(2, "0")}?
-            <span className="flex justify-center gap-4">
-              <button type="button" className="py-1 text-ice-blue hover:underline" onClick={() => chooseProgress(false)}>Resume</button>
-              <button type="button" className="py-1 hover:underline" onClick={() => chooseProgress(true)}>Start over</button>
+            <span className="mt-2 flex justify-center gap-2">
+              <button type="button" className="bg-ice-blue px-3 py-1 font-bold text-near-black hover:bg-accent-white" onClick={() => chooseProgress(false)}>Resume</button>
+              <button type="button" className="px-3 py-1 hover:bg-deep-navy hover:text-ice-blue" onClick={() => chooseProgress(true)}>Start over</button>
             </span>
           </p>
         )}
