@@ -16,9 +16,13 @@ function queueReadiness(io, roomId, room) {
     room.readinessTimer = null;
     const users = new Map();
     for (const [id, userId] of Object.entries(room.users)) {
-      const status = statusOf(room.media.get(id));
+      const media = room.media.get(id);
+      const status = statusOf(media);
       if (priority.indexOf(status) > priority.indexOf(users.get(userId)?.status)) {
-        users.set(userId, { name: room.names[id], status });
+        users.set(userId, {
+          name: room.names[id], status,
+          ...((status === "ready" || status === "warning") && { match: media.result }),
+        });
       }
     }
     const participants = Array.from(users.values());

@@ -67,9 +67,12 @@ export const VideoPlayer = ({ videoRef, roomId, isHost, mediaSession, readiness,
             {readiness.ready}/{readiness.participants.length} ready
           </summary>
           <ul className="absolute right-0 top-full max-h-48 w-72 max-w-full overflow-y-auto rounded-lg bg-near-black p-3 text-accent-white shadow-lg" aria-label="Participant readiness">
-            {readiness.participants.map(({ name, status }, index) => (
+            {readiness.participants.map(({ name, status, match }, index) => (
               <li key={index} className="flex justify-between gap-2 py-1">
-                <bdi className="min-w-0 break-all">{name}</bdi>
+                <div className="min-w-0">
+                  <bdi className="break-all">{name}</bdi>
+                  {matchLabels[match] && <p className="mt-0.5 text-zinc-300">{matchLabels[match]}</p>}
+                </div>
                 <span className="shrink-0 text-ice-blue">{readinessLabels[status]}</span>
               </li>
             ))}
