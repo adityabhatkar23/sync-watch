@@ -36,6 +36,7 @@ function App() {
     roomId,
     setRoomId,
     joined,
+    roomChat,
     isHost,
     mediaSession,
     readiness,
@@ -166,6 +167,7 @@ function App() {
     <VideoPlayer
       videoRef={videoRef}
       roomId={roomId}
+      roomChat={roomChat}
       isHost={isHost}
       mediaSession={mediaSession}
       readiness={readiness}

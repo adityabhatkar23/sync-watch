@@ -12,6 +12,49 @@
   --color-near-black: #0a0a0a;
 }
 
+.watch-layout {
+  @apply relative grid w-full max-w-4xl grid-cols-1 items-start gap-6;
+}
+
+.room-toggle {
+  @apply absolute right-0 bottom-full z-30 mb-1 flex h-6 items-center gap-1 px-1.5 text-xs font-bold text-ice-blue hover:bg-deep-navy aria-expanded:bg-deep-navy;
+}
+
+.room-panel {
+  @apply flex min-w-0 flex-col border-2 border-accent-white bg-near-black text-sm text-accent-white;
+  height: clamp(18rem, 60dvh, 500px);
+  box-shadow: 3px 3px 0 var(--color-deep-navy);
+  overflow-wrap: anywhere;
+}
+
+@media (width >= 64rem) {
+  .watch-layout:has(> .room-panel:not([hidden])) {
+    max-width: 77.5rem;
+    grid-template-columns: minmax(0, 1fr) 20rem;
+  }
+  .room-panel { height: 500px; }
+}
+
+.room-views {
+  @apply flex items-center border-b border-ice-blue;
+}
+
+.room-views button {
+  @apply flex min-h-10 items-center justify-center gap-1 px-2 text-xs font-bold uppercase tracking-wide hover:text-ice-blue aria-pressed:bg-deep-navy aria-pressed:text-ice-blue;
+}
+
+.room-scroll {
+  @apply min-h-0 flex-1 overflow-y-auto overscroll-contain p-3;
+  scrollbar-width: thin;
+  color-scheme: dark;
+}
+
+.room-panel button:disabled { @apply cursor-not-allowed opacity-50; }
+.room-toggle:focus-visible, .room-panel:focus-visible, .room-panel :focus-visible {
+  outline: 2px solid var(--color-ice-blue);
+  outline-offset: -2px;
+}
+
 .syncwatch-player:not(:fullscreen) {
   box-shadow: 0 0 0 2px var(--color-accent-white), 5px 5px 0 2px var(--color-deep-navy);
 }

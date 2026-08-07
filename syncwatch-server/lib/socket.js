@@ -8,7 +8,7 @@ const { registerClockHandlers } = require("./clock");
 function createSocketServer(server, { config, session, limits }) {
   const { clientOrigin } = config;
   const io = new Server(server, {
-    maxHttpBufferSize: 4096,
+    maxHttpBufferSize: 32 * 1024,
     cors: { origin: clientOrigin, credentials: true },
     allowRequest: (req, callback) => callback(null, req.headers.origin === clientOrigin),
   });
@@ -28,7 +28,11 @@ function createSocketServer(server, { config, session, limits }) {
         socket.disconnect(true);
         return;
       }
-      if (limits.limitSocketEvents(userId)) return;
+      if (limits.limitSocketEvents(userId)) {
+        const acknowledge = packet[packet.length - 1];
+        if (packet[0] === "chat-send" && typeof acknowledge === "function") acknowledge({ ok: false, error: "rate-limited" });
+        return;
+      }
       next();
     });
     console.log(`[connect] ${username} (${userId}) — socket ${socket.id}`);

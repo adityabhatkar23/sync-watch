@@ -20,6 +20,7 @@ function queueReadiness(io, roomId, room) {
       const status = statusOf(media);
       if (priority.indexOf(status) > priority.indexOf(users.get(userId)?.status)) {
         users.set(userId, {
+          id: userId, role: userId === room.hostUserId ? "host" : "viewer",
           name: room.names[id], status,
           ...((status === "ready" || status === "warning") && { match: media.result }),
         });

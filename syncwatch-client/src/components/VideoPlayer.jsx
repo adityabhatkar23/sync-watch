@@ -1,5 +1,7 @@
 import Navbar from "./NavBar";
 import { PlayerControls } from "./PlayerControls";
+import { RoomChat } from "./RoomChat";
+import { matchLabels, readinessLabels } from "../lib/roomLabels";
 import { useSubtitles } from "../hooks/useSubtitles";
 import { useMediaTracks } from "../hooks/useMediaTracks";
 import { useMediaMatch } from "../hooks/useMediaMatch";
@@ -9,24 +11,7 @@ import { Maximize } from "lucide-react";
 
 const customControls = Boolean(window.PointerEvent && Element.prototype.setPointerCapture && HTMLMediaElement.prototype.play);
 
-const matchLabels = {
-  "no-file": "No file selected",
-  "no-host-file": "No host file yet",
-  checking: "Checking samples…",
-  reference: "Host reference file",
-  match: "Samples match the host",
-  similar: "Similar length · Different samples",
-  incompatible: "Durations differ · May drift",
-  unavailable: "Comparison unavailable",
-};
-
-const readinessLabels = {
-  "no-file": "No file selected", loading: "Loading", checking: "Checking compatibility",
-  ready: "Ready", warning: "Ready with warning", buffering: "Buffering",
-  error: "Media error", blocked: "Press play to continue",
-};
-
-export const VideoPlayer = ({ videoRef, roomId, isHost, mediaSession, readiness, resumeHost, playbackError, onLeave, onEvent, onReady }) => {
+export const VideoPlayer = ({ videoRef, roomId, roomChat, user, isHost, mediaSession, readiness, resumeHost, playbackError, onLeave, onEvent, onReady }) => {
   const media = useMediaTracks(videoRef, onReady);
   const status = useMediaReadiness(videoRef, media, playbackError);
   const match = useMediaMatch(mediaSession, media.file, media.duration, status, media.preferences);
@@ -54,8 +39,9 @@ export const VideoPlayer = ({ videoRef, roomId, isHost, mediaSession, readiness,
         </p>
       )}
       <style>{`.syncwatch-video::cue { font-size: ${subtitles.settings.size}%; color: ${subtitles.settings.color}; background-color: rgba(0, 0, 0, ${subtitles.settings.opacity / 100}); }`}</style>
+      <div className="watch-layout">
       <div ref={playerRef} className="syncwatch-player relative w-full max-w-4xl bg-black">
-      <div className="absolute inset-x-0 bottom-full z-20 mb-1 flex items-center justify-center gap-2 text-xs text-ice-blue">
+      <div className="absolute inset-x-0 bottom-full z-20 mb-1 flex items-center justify-center gap-2 text-xs text-ice-blue max-sm:before:flex-1 max-sm:after:flex-1 max-sm:after:min-w-16">
         <span aria-live="polite" className="truncate" title={matchLabels[match]}>{matchLabels[match]}</span>
         {readiness && <details className="shrink-0" onKeyDown={(event) => {
           if (event.key === "Escape") {
@@ -67,8 +53,8 @@ export const VideoPlayer = ({ videoRef, roomId, isHost, mediaSession, readiness,
             {readiness.ready}/{readiness.participants.length} ready
           </summary>
           <ul className="absolute right-0 top-full max-h-48 w-72 max-w-full overflow-y-auto rounded-lg bg-near-black p-3 text-accent-white shadow-lg" aria-label="Participant readiness">
-            {readiness.participants.map(({ name, status, match }, index) => (
-              <li key={index} className="flex justify-between gap-2 py-1">
+            {readiness.participants.map(({ id, name, status, match }) => (
+              <li key={id} className="flex justify-between gap-2 py-1">
                 <div className="min-w-0">
                   <bdi className="break-all">{name}</bdi>
                   {matchLabels[match] && <p className="mt-0.5 text-zinc-300">{matchLabels[match]}</p>}
@@ -107,6 +93,8 @@ export const VideoPlayer = ({ videoRef, roomId, isHost, mediaSession, readiness,
             action?.catch(() => subtitles.setError("Fullscreen is unavailable in this browser."));
           }}><Maximize size={18} /></button>
       )}
+      </div>
+      <RoomChat chat={roomChat} userId={user.id} readiness={readiness} />
       </div>
       {!showCustomControls && media.loading && <p role="status" className="text-ice-blue text-sm mt-3">{media.loading}</p>}
       {!showCustomControls && (media.error || subtitles.error) && <p role="alert" className="text-red-400 text-sm mt-3">{media.error || subtitles.error}</p>}

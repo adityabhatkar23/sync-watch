@@ -2,6 +2,7 @@ const { generateRoomCode, isValidRoomId } = require("./roomCode");
 const { getPlaybackState } = require("./playback");
 const { registerMediaHandler, updateMediaMatches } = require("./mediaMatch");
 const { queueReadiness, registerReadinessHandler } = require("./readiness");
+const { notifyMembership, registerChatHandler } = require("./chat");
 const { serverNow } = require("./clock");
 const { randomUUID } = require("crypto");
 
@@ -13,6 +14,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
     const room = rooms[roomId];
     if (!room || room.users[socket.id] !== userId) return;
 
+    const name = room.names[socket.id];
     delete room.users[socket.id];
     delete room.names[socket.id];
     delete room.commandSequences[socket.id];
@@ -28,8 +30,10 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
       return;
     }
 
+    const lastTab = !remaining.some(([, id]) => id === userId);
+    if (lastTab) notifyMembership(io, roomId, room, userId, name, "leave");
     queueReadiness(io, roomId, room);
-    if (room.hostUserId === userId && !remaining.some(([, id]) => id === userId)) {
+    if (room.hostUserId === userId && lastTab) {
       const newHostUserId = remaining[0][1];
       room.hostUserId = newHostUserId;
       const snapshot = getPlaybackState(room.state, roomId, room.generation);
@@ -58,6 +62,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
     const name = typeof username === "string" && username ? username.slice(0, 64) : "Participant";
     registerMediaHandler(socket, rooms, io);
     registerReadinessHandler(socket, rooms, io);
+    registerChatHandler(socket, rooms, io);
 
     socket.on("create-room", () => {
       if (limitRoomCreation(userId)) {
@@ -76,6 +81,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
         hostUserId: userId,
         users: { [socket.id]: userId },
         names: { [socket.id]: name },
+        chat: { messages: [], bytes: 2, sequence: 0 },
         readinessSequence: 0,
         generation: randomUUID(),
         commandSequences: {},
@@ -87,6 +93,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
       socket.emit("host-info", { isHost: true, hostEpoch: 0, generation: rooms[roomId].generation, roomId });
       socket.emit("sync-video", getPlaybackState(rooms[roomId].state, roomId, rooms[roomId].generation));
       socket.emit("room-created", { roomId, generation: rooms[roomId].generation, hostEpoch: 0 });
+      notifyMembership(io, roomId, rooms[roomId], userId, name, "join");
       queueReadiness(io, roomId, rooms[roomId]);
     });
 
@@ -106,6 +113,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
       }
 
       if (socket.data.roomId !== roomId) handleLeave(socket, socket.data.roomId);
+      const firstTab = !Object.values(rooms[roomId].users).includes(userId);
       socket.join(roomId);
       socket.data.roomId = roomId;
       rooms[roomId].users[socket.id] = userId;
@@ -116,6 +124,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
 
       socket.emit("sync-video", getPlaybackState(rooms[roomId].state, roomId, rooms[roomId].generation));
       socket.emit("room-created", { roomId, generation: rooms[roomId].generation, hostEpoch: rooms[roomId].state.hostEpoch });
+      if (firstTab) notifyMembership(io, roomId, rooms[roomId], userId, name, "join");
       // A new tab needs the roster even if its account is already represented.
       rooms[roomId].lastReadiness = null;
       queueReadiness(io, roomId, rooms[roomId]);
