@@ -226,7 +226,7 @@ export function PlayerControls({ videoRef, playerRef, media, isHost, playbackErr
           <Control label="Forward 10 seconds" disabled={!enabled} onClick={() => seek(videoRef.current.currentTime + 10)}><RotateCw /><span>10</span></Control>
         </div>
         <Volume videoRef={videoRef} />
-        <PlaybackTimeline videoRef={videoRef} enabled={enabled} seek={seek} onScrub={setScrubbing} />
+        <PlaybackTimeline videoRef={videoRef} file={media.loading ? null : media.file} enabled={enabled} seek={seek} onScrub={setScrubbing} />
         <div className="player-actions flex items-center justify-end">
           {mediaMenus.map(([label, icon]) => (
             <Control key={label} label={label} aria-haspopup="dialog" aria-expanded={menu === label}

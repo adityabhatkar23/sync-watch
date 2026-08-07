@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createThumbnails } from "../lib/timelineThumbnails";
 
 function clock(seconds) {
   if (!Number.isFinite(seconds)) return "--:--";
@@ -8,7 +9,7 @@ function clock(seconds) {
   return `${hours ? `${hours}:` : ""}${minutes}:${String(value % 60).padStart(2, "0")}`;
 }
 
-export function PlaybackTimeline({ videoRef, enabled, seek, onScrub }) {
+export function PlaybackTimeline({ videoRef, file, enabled, seek, onScrub }) {
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [ranges, setRanges] = useState([]);
@@ -17,10 +18,41 @@ export function PlaybackTimeline({ videoRef, enabled, seek, onScrub }) {
   const [hover, setHover] = useState(null);
   const [preview, setPreview] = useState(null);
   const drag = useRef(null);
+  const canvasRef = useRef(null);
+  const thumbnails = useRef(null);
+  const interactive = enabled && seekable;
+  const target = duration > 0 ? preview ?? hover : null;
+  const bucket = target === null ? null : Math.min(Math.floor(target), Math.max(0, duration - 0.01));
+
+  const cancel = useCallback(() => {
+    drag.current = null;
+    onScrub(false);
+    setPreview(null);
+    setHover(null);
+  }, [onScrub]);
+
+  useLayoutEffect(() => {
+    const previews = file ? createThumbnails(file) : null;
+    thumbnails.current = previews;
+    return () => {
+      previews?.dispose();
+      thumbnails.current = null;
+      cancel();
+    };
+  }, [file, cancel]);
+
+  useLayoutEffect(() => {
+    thumbnails.current?.request(bucket, canvasRef.current);
+  }, [bucket]);
+
+  useLayoutEffect(() => {
+    if (!interactive && drag.current) drag.current.canSeek = false;
+  }, [interactive]);
 
   useEffect(() => {
     const video = videoRef.current;
-    const update = () => {
+    const update = (event) => {
+      if (event?.type === "emptied") cancel();
       const length = Number.isFinite(video.duration) ? video.duration : 0;
       setTime(video.currentTime);
       setDuration(length);
@@ -34,19 +66,12 @@ export function PlaybackTimeline({ videoRef, enabled, seek, onScrub }) {
     update();
     for (const event of events) video.addEventListener(event, update);
     return () => { for (const event of events) video.removeEventListener(event, update); };
-  }, [videoRef]);
+  }, [videoRef, cancel]);
 
-  const interactive = enabled && seekable;
-  const shown = preview ?? time;
+  const shown = interactive ? preview ?? time : time;
   const position = (event) => {
     const { left, width } = event.currentTarget.getBoundingClientRect();
     return Math.max(0, Math.min(1, (event.clientX - left) / width)) * duration;
-  };
-  const cancel = () => {
-    drag.current = null;
-    onScrub(false);
-    setPreview(null);
-    setHover(null);
   };
   const keys = (event) => {
     if (!interactive) return;
@@ -63,20 +88,25 @@ export function PlaybackTimeline({ videoRef, enabled, seek, onScrub }) {
         aria-valuemin={0} aria-valuemax={duration} aria-valuenow={Math.min(shown, duration)} aria-valuetext={`${clock(shown)} of ${clock(duration || NaN)}`}
         className={`player-timeline ${interactive ? "cursor-pointer" : "cursor-default"}`} onKeyDown={keys}
         onPointerDown={(event) => {
-          if (!interactive || !event.isPrimary || event.button !== 0) return;
+          if (!file || !duration || !event.isPrimary || event.button !== 0 || drag.current) return;
           event.currentTarget.setPointerCapture(event.pointerId);
-          drag.current = { id: event.pointerId, src: videoRef.current.currentSrc };
+          const { src, currentSrc } = videoRef.current;
+          drag.current = { id: event.pointerId, canSeek: interactive, file, src, currentSrc };
           onScrub(true);
           setPreview(position(event));
         }}
         onPointerMove={(event) => {
           if (drag.current?.id === event.pointerId) setPreview(position(event));
-          else if (duration && event.pointerType === "mouse") setHover(position(event));
+          else if (!drag.current && file && duration && event.pointerType === "mouse") setHover(position(event));
         }}
         onPointerLeave={() => setHover(null)} onPointerCancel={cancel} onLostPointerCapture={cancel}
         onPointerUp={(event) => {
-          if (event.pointerId !== drag.current?.id) return;
-          if (interactive && drag.current.src === videoRef.current.currentSrc) seek(position(event));
+          const start = drag.current;
+          if (event.pointerId !== start?.id) return;
+          const video = videoRef.current;
+          if (start.canSeek && interactive && file === start.file && video.src === start.src && video.currentSrc === start.currentSrc) {
+            seek(position(event));
+          }
           cancel();
         }}>
         <div className="player-rail">
@@ -85,7 +115,10 @@ export function PlaybackTimeline({ videoRef, enabled, seek, onScrub }) {
             {duration > 0 && <span className="absolute right-0 top-1/2 size-3 -translate-y-1/2 translate-x-1/2 rounded-full bg-ice-blue shadow" />}
           </span>
         </div>
-        {duration > 0 && (preview ?? hover) !== null && <span className="player-preview" style={{ left: `clamp(3rem, ${(preview ?? hover) / duration * 100}%, 100% - 3rem)` }}>{clock(preview ?? hover)}</span>}
+        {target !== null && <span className="player-preview" style={{ "--position": `${target / duration * 100}%` }}>
+          <canvas ref={canvasRef} width={160} height={90} hidden aria-hidden="true" />
+          {clock(target)}
+        </span>}
       </div>
       <button type="button" className="player-time" aria-label={remaining ? "Show elapsed time" : "Show remaining time"} onClick={() => setRemaining(!remaining)}>
         {remaining && duration ? `−${clock(duration - shown)}` : clock(shown)} <span className="text-white/60">/</span> <span className="text-zinc-300">{clock(duration || NaN)}</span>

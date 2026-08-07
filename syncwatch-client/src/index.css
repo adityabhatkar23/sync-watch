@@ -86,7 +86,22 @@
 }
 .player-rail { @apply relative h-1 w-full rounded bg-white/30 transition-[height] motion-reduce:transition-none; }
 .player-timeline:is(:hover,:focus-visible,.player-overlay[data-scrubbing=true] *) .player-rail { height: .375rem; }
-.player-preview { @apply pointer-events-none absolute bottom-full -translate-x-1/2 rounded bg-near-black/90 px-2 py-1 font-jetbrains text-xs; }
+.player-preview {
+  @apply pointer-events-none absolute bottom-full w-max max-w-full -translate-x-1/2 rounded bg-near-black/90 px-2 py-1 text-center font-jetbrains text-xs;
+  --edge: min(50%, 3rem);
+  --thumb-height: clamp(0px, 100cqh - 7.25rem, 90px);
+  left: clamp(var(--edge), var(--position), 100% - var(--edge));
+}
+.player-preview:has(canvas:not([hidden])) {
+  --edge: min(50%, max(3rem, var(--thumb-height) * 8 / 9 + .5rem));
+}
+.player-preview canvas:not([hidden]) {
+  display: block;
+  height: var(--thumb-height);
+  width: auto;
+  margin: 0 auto .25rem;
+  object-fit: contain;
+}
 
 .player-menu {
   @apply relative row-start-1 col-start-1 min-h-0 self-end justify-self-end overflow-y-auto overscroll-contain rounded-lg border border-white/15 bg-near-black/95 p-2 text-sm shadow-lg;
@@ -137,6 +152,10 @@
   }
   .player-time { grid-row: 1; grid-column: 1 / -1; justify-self: start; height: auto; margin-left: .25rem; }
   .player-timeline { grid-row: 2; height: 1.5rem; }
+  .player-preview {
+    bottom: calc(100% + 1rem);
+    --thumb-height: clamp(0px, 100cqh - var(--button-size) - 5.25rem, 90px);
+  }
   .player-volume input { width: min(3.75rem, 14cqw); }
 }
 
