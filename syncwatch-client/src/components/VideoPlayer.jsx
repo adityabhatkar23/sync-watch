@@ -26,11 +26,11 @@ const readinessLabels = {
   error: "Media error", blocked: "Press play to continue",
 };
 
-export const VideoPlayer = ({ videoRef, roomId, isHost, mediaSession, readiness, playbackError, onLeave, onEvent, onReady }) => {
+export const VideoPlayer = ({ videoRef, roomId, isHost, mediaSession, readiness, resumeHost, playbackError, onLeave, onEvent, onReady }) => {
   const media = useMediaTracks(videoRef, onReady);
   const status = useMediaReadiness(videoRef, media, playbackError);
-  const match = useMediaMatch(mediaSession, media.file, media.duration, status);
-  const subtitles = useSubtitles(videoRef, media.file);
+  const match = useMediaMatch(mediaSession, media.file, media.duration, status, media.preferences);
+  const subtitles = useSubtitles(videoRef, media.file, media.preferences);
   const playerRef = useRef(null);
   const showCustomControls = customControls && Boolean(media.file);
   const handleFileChange = (e) => {
@@ -96,7 +96,7 @@ export const VideoPlayer = ({ videoRef, roomId, isHost, mediaSession, readiness,
       />
       {showCustomControls ? (
         <PlayerControls videoRef={videoRef} playerRef={playerRef} media={media} isHost={isHost}
-          playbackError={playbackError} subtitles={subtitles} />
+          resumeHost={status === "ready" ? resumeHost : null} playbackError={playbackError} subtitles={subtitles} />
       ) : (
         <button type="button" aria-label="Fullscreen" className="absolute top-3 right-3 bg-near-black/70 text-accent-white p-2 rounded focus-visible:outline-2 focus-visible:outline-ice-blue"
           onClick={() => {

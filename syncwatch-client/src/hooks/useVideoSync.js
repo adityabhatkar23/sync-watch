@@ -3,20 +3,25 @@ import { useSocketConnection } from "./useSocketConnection";
 import { usePlaybackSync } from "./usePlaybackSync";
 import { useSocketClock } from "./useSocketClock";
 
+export function savedRoom() {
+  const room = new URLSearchParams(window.location.search).get("room");
+  if (room) return room;
+  try { return localStorage.getItem("roomId") || ""; } catch { return ""; }
+}
+
+function rememberRoom(roomId) {
+  try {
+    if (roomId) localStorage.setItem("roomId", roomId);
+    else localStorage.removeItem("roomId");
+  } catch { /* Storage may be disabled. */ }
+}
+
 export const useVideoSync = () => {
   const { socketRef, connectSocket, disconnectSocket } = useSocketConnection();
   const { startClockSync, stopClockSync, clientNow, serverNow, estimateRef } = useSocketClock(socketRef);
   const activeRoomRef = useRef("");
 
-  const [roomId, setRoomId] = useState(() => {
-    const params = new URLSearchParams(window.location.search);
-
-    return (
-      params.get("room") ||
-      localStorage.getItem("roomId") ||
-      ""
-    );
-  });
+  const [roomId, setRoomId] = useState(savedRoom);
 
   const [joined, setJoined] = useState(false);
   const [isHost, setIsHost] = useState(false);
@@ -25,6 +30,7 @@ export const useVideoSync = () => {
   const {
     videoRef,
     playbackError,
+    resumeHost,
     onVideoReady,
     receiveVideoSync,
     emitVideoEvent,
@@ -84,7 +90,7 @@ export const useVideoSync = () => {
       setRoomId(roomId);
       setJoined(true);
 
-      localStorage.setItem("roomId", roomId);
+      rememberRoom(roomId);
 
       window.history.replaceState(
         null,
@@ -98,7 +104,7 @@ export const useVideoSync = () => {
       onDisconnect();
       setJoined(false);
       setRoomId("");
-      localStorage.removeItem("roomId");
+      rememberRoom();
       window.history.replaceState(null, "", window.location.pathname);
       alert(message);
     }
@@ -152,7 +158,7 @@ export const useVideoSync = () => {
 
     socket.emit("leave-room", { roomId });
 
-    localStorage.removeItem("roomId");
+    rememberRoom();
     setMediaRoom(null);
     stopClockSync();
     resetPlayback();
@@ -178,6 +184,7 @@ export const useVideoSync = () => {
     mediaSession: mediaRoom?.session,
     readiness: mediaRoom?.readiness,
     playbackError,
+    resumeHost,
     syncDiagnostics,
     joinRoom,
     leaveRoom,

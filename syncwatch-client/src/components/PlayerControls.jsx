@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AudioLines, Captions, Maximize, Minimize, Pause, Play, RotateCcw, RotateCw, Settings, Volume1, Volume2, VolumeX } from "lucide-react";
 import { MediaSettings } from "./MediaSettings";
 import { PlaybackTimeline } from "./PlaybackTimeline";
+import { clearProgress, currentProgress, resumePosition } from "../lib/mediaPreferences";
 
 const mediaMenus = [
   ["Subtitles", <Captions />],
@@ -112,10 +113,12 @@ function useCaptionClearance(videoRef, barRef, visible, fontSize) {
   }, [videoRef, barRef, visible, fontSize]);
 }
 
-export function PlayerControls({ videoRef, playerRef, media, isHost, playbackError, subtitles }) {
+export function PlayerControls({ videoRef, playerRef, media, isHost, resumeHost, playbackError, subtitles }) {
   const [paused, setPaused] = useState(true);
   const [ended, setEnded] = useState(false);
   const [ready, setReady] = useState(false);
+  const [idleDuration, setIdleDuration] = useState(0);
+  const [dismissed, setDismissed] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [scrubbing, setScrubbing] = useState(false);
@@ -128,6 +131,17 @@ export function PlayerControls({ videoRef, playerRef, media, isHost, playbackErr
   useCaptionClearance(videoRef, barRef, visible && subtitles.active?.format === "vtt", subtitles.settings.size);
   const enabled = isHost && ready && !media.loading;
   const resume = !isHost && paused && /press play/i.test(playbackError || media.error);
+  const saved = media.preferences;
+  const position = enabled && resumeHost && !dismissed && !scrubbing ? resumePosition(saved, idleDuration) : 0;
+
+  useEffect(() => {
+    if (!saved?.position) return;
+    const check = () => {
+      if (!currentProgress(saved)) setDismissed(true);
+    };
+    window.addEventListener("storage", check);
+    return () => window.removeEventListener("storage", check);
+  }, [saved]);
 
   const closeMenu = () => {
     setMenu("");
@@ -159,10 +173,11 @@ export function PlayerControls({ videoRef, playerRef, media, isHost, playbackErr
       setPaused(video.paused);
       setEnded(video.ended);
       setReady(video.readyState >= 1 && !video.error);
+      setIdleDuration(video.paused && !video.seeking && video.currentTime <= 0.03 ? video.duration : 0);
       setWaiting(!video.error && (video.seeking || (!video.paused && video.readyState < 3)));
       if (["emptied", "playing", "seeked"].includes(event?.type)) setError("");
     };
-    const events = ["play", "playing", "pause", "ended", "waiting", "stalled", "canplay", "loadedmetadata", "emptied", "seeking", "seeked", "error"];
+    const events = ["play", "playing", "pause", "ended", "waiting", "stalled", "canplay", "loadedmetadata", "durationchange", "emptied", "seeking", "seeked", "error"];
     update();
     for (const name of events) video.addEventListener(name, update);
     const change = () => setFullscreen(document.fullscreenElement === playerRef.current);
@@ -190,6 +205,16 @@ export function PlayerControls({ videoRef, playerRef, media, isHost, playbackErr
       setError("Unable to seek. Check the file and try again.");
     }
   };
+  const chooseProgress = (startOver) => {
+    if (!media.isCurrent() || !currentProgress(saved) || resumePosition(saved, videoRef.current.duration) !== position) {
+      setDismissed(true);
+      return;
+    }
+    if (startOver) {
+      if (resumeHost()) clearProgress(saved);
+    } else if (!resumeHost(() => seek(position))) return;
+    setDismissed(true);
+  };
   const toggle = async () => {
     if (!enabled && !resume) return;
     const video = videoRef.current;
@@ -215,7 +240,15 @@ export function PlayerControls({ videoRef, playerRef, media, isHost, playbackErr
           else if (!revealOnly.current) toggle();
         }} />
       {!menu && <div className="player-feedback">
-        {feedback ? <p role="alert">{feedback}</p> : status && <p role="status">{status}</p>}
+        {feedback ? <p role="alert">{feedback}</p> : status ? <p role="status">{status}</p> : position > 0 && (
+          <p role="status" className="pointer-events-auto">
+            Continue watching from {String(Math.floor(position / 60)).padStart(2, "0")}:{String(Math.floor(position % 60)).padStart(2, "0")}?
+            <span className="flex justify-center gap-4">
+              <button type="button" className="py-1 text-ice-blue hover:underline" onClick={() => chooseProgress(false)}>Resume</button>
+              <button type="button" className="py-1 hover:underline" onClick={() => chooseProgress(true)}>Start over</button>
+            </span>
+          </p>
+        )}
       </div>}
       <div ref={barRef} className="player-bar" data-menu-open={Boolean(menu)}>
         <div className="player-transport flex items-center">

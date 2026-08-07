@@ -56,6 +56,16 @@ function registerPlaybackHandlers(socket, rooms, io) {
     const previousSequence = room.commandSequences[socket.id] || 0;
     if (payload.sequence !== undefined && payload.sequence <= previousSequence) return;
 
+    // Another host tab can start the room before its update reaches the resume prompt.
+    if (payload.resume === true && room.state.revision !== 0) {
+      socket.emit("sync-video", {
+        ...getPlaybackState(room.state, roomId, room.generation),
+        commandSocketId: socket.id,
+        commandSequence: payload.sequence,
+      });
+      return;
+    }
+
     room.state.currentTime = currentTime;
     room.state.updatedAt = serverNow();
     room.state.revision++;

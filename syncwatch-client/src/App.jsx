@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { useVideoSync } from "./hooks/useVideoSync";
+import { savedRoom, useVideoSync } from "./hooks/useVideoSync";
 import { useAuth } from "./hooks/useAuth";
 import { UsernameScreen } from "./components/UsernameScreen";
 import { JoinRoomScreen } from "./components/JoinRoomScreen";
@@ -39,6 +39,7 @@ function App() {
     isHost,
     mediaSession,
     readiness,
+    resumeHost,
     playbackError,
     joinRoom,
     leaveRoom,
@@ -77,9 +78,8 @@ function App() {
 
   useEffect(() => {
     if (!user || joined) return;
-    const savedRoom = new URLSearchParams(window.location.search).get("room") ||
-      localStorage.getItem("roomId");
-    if (savedRoom) joinRoom(savedRoom);
+    const saved = savedRoom();
+    if (saved) joinRoom(saved);
   }, [user, joined, joinRoom]);
 
   async function handleLogout() {
@@ -169,6 +169,7 @@ function App() {
       isHost={isHost}
       mediaSession={mediaSession}
       readiness={readiness}
+      resumeHost={resumeHost}
       playbackError={playbackError}
       onLeave={leaveRoom}
       onEvent={emitVideoEvent}

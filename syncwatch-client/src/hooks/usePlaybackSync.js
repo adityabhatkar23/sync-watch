@@ -5,6 +5,17 @@ function isFutureSnapshot(state, now) {
   return now !== null && state?.updatedAt > now + 5000;
 }
 
+function initialPause(state) {
+  return state?.revision === 0 && state.hostEpoch === 0 && state.type === "pause" && !state.isPlaying &&
+    state.currentTime === 0 && !state.commandSequence;
+}
+
+// Allow two five-second reconciliation intervals, including before clock sync.
+function freshPause(state, clientTime, serverTime) {
+  return initialPause(state) && clientTime - state.receivedAt <= 10000 &&
+    (serverTime === null || (!isFutureSnapshot(state, serverTime) && serverTime - state.updatedAt <= 10000));
+}
+
 export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNow, estimateRef }) {
   const videoRef = useRef(null);
   const syncingRef = useRef({});
@@ -23,6 +34,12 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
   const lastRequestRef = useRef(0);
   const syncDiagnostics = useRef({ rtt: null, clockOffset: null, drift: null, mode: "idle", hardSeeks: 0, revision: null });
   const [playbackError, setPlaybackError] = useState("");
+  const [resumeKey, setResumeKey] = useState(null);
+
+  const invalidateResume = useCallback(() => {
+    sessionRef.current.resumeKey = null;
+    setResumeKey(null);
+  }, []);
 
   // A pre-clock snapshot can otherwise block valid revisions with earlier timestamps.
   const discardFutureSnapshot = useCallback((now) => {
@@ -36,6 +53,8 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
     const video = videoRef.current;
     const state = pendingSyncRef.current;
     if (!video) return;
+    const session = sessionRef.current;
+    if (session.resumeKey && !freshPause(state, clientNow(), serverNow())) invalidateResume();
     mediaRef.current = video;
     if (periodic === "sourcechange") {
       changingMediaRef.current = video;
@@ -51,12 +70,24 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
       correctionRef.current = { ...correctionRef.current, force: true, seekBlocked: false, playBlocked: false };
       setPlaybackError("");
       if (periodic === "filechange") {
+        // A superseded load cancels the choice. A settled file can hand off an untouched room.
+        if (session.loadingFile) invalidateResume();
+        if (session.resumeKey) {
+          session.loadingFile = true;
+          session.resumeKey = {};
+          setResumeKey(null);
+        }
         playAttemptRef.current++;
         syncingRef.current = {};
         return;
       }
     }
     if (changingMediaRef.current === video) return;
+    if (session.resumeKey && session.loadingFile && (periodic === "canplay" || periodic === "sourceready") &&
+      video.readyState >= 3 && video.paused && !video.seeking && !video.error && video.currentTime <= 0.03) {
+      session.loadingFile = false;
+      setResumeKey(session.resumeKey);
+    }
     if (periodic === "stalled" && video.readyState >= 3) return;
     if (["waiting", "stalled", "emptied", "error"].includes(periodic)) {
       bufferingRef.current = true;
@@ -85,7 +116,6 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
     }
     if (commandRef.current.pending) return;
 
-    const session = sessionRef.current;
     const serverTime = serverNow();
     if (discardFutureSnapshot(serverTime)) return;
     const needsClock = state.isPlaying && serverTime === null;
@@ -155,7 +185,7 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
       if (!video.paused) syncingRef.current.pause = true;
       video.pause();
     }
-  }, [clientNow, serverNow, estimateRef, discardFutureSnapshot]);
+  }, [clientNow, serverNow, estimateRef, discardFutureSnapshot, invalidateResume]);
 
   const receiveVideoSync = useCallback((payload) => {
     if (!validPlaybackState(payload) || !sessionRef.current.accepting) return;
@@ -173,6 +203,7 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
       session.hostEpoch = payload.hostEpoch;
       const previous = authoritativeRef.current;
       authoritativeRef.current = payload;
+      if (!initialPause(payload)) invalidateResume();
       correctionRef.current.force ||= previous ? payload.revision > previous.revision && payload.type === "seek" : !session.reconnecting;
       if (payload.commandSocketId === socketRef.current?.id) {
         if (payload.commandSequence < commandRef.current.sequence &&
@@ -192,9 +223,9 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
     };
     nominalRateRef.current = payload.playbackRate || 1;
     onVideoReady(Boolean(payload.reconciliation && previous?.revision === payload.revision));
-  }, [onVideoReady, socketRef, serverNow, clientNow, discardFutureSnapshot]);
+  }, [onVideoReady, socketRef, serverNow, clientNow, discardFutureSnapshot, invalidateResume]);
 
-  const emitVideoEvent = useCallback((type) => {
+  const emitVideoEvent = useCallback((type, resume = false) => {
     const socket = socketRef.current;
     const video = videoRef.current;
     if (changingMediaRef.current === video) return;
@@ -218,6 +249,7 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
     const session = sessionRef.current;
     if (!session.accepting || session.awaiting || (session.roomId && session.roomId !== roomId)) return;
     if (session.reconnecting && session.confirmedAt === undefined) return;
+    invalidateResume();
     session.reconnecting = false;
     if (type === "rate") nominalRateRef.current = video.playbackRate;
     else if (video.playbackRate !== nominalRateRef.current) {
@@ -236,9 +268,24 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
     };
     socket.emit("video-event", {
       roomId, type: type === "rate" ? "seek" : type, currentTime: video.currentTime, playbackRate: nominalRateRef.current,
+      ...(resume ? { resume: true } : {}),
       ...(session.generation ? { generation: session.generation, hostEpoch: session.hostEpoch, sequence: command.sequence } : {}),
     });
-  }, [socketRef, roomId, isHost, clientNow]);
+  }, [socketRef, roomId, isHost, clientNow, invalidateResume]);
+
+  function resumeHost(seek) {
+    const session = sessionRef.current;
+    const video = videoRef.current;
+    if (!resumeKey || resumeKey !== session.resumeKey || !socketRef.current?.connected || !isHost || session.roomId !== roomId ||
+      !freshPause(pendingSyncRef.current, clientNow(), serverNow()) || commandRef.current.sequence || changingMediaRef.current || bufferingRef.current ||
+      !video?.paused || video.seeking || video.error || video.readyState < 2 || video.currentTime > 0.03) return false;
+    if (!seek) return true;
+    if (!seek()) return false;
+    // Publish before the next sync tick, then suppress the native seeked echo.
+    emitVideoEvent("seek", true);
+    syncingRef.current.seek = video.currentTime;
+    return true;
+  }
 
   const resetPlayback = useCallback(() => {
     const video = videoRef.current;
@@ -256,6 +303,7 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
     const generation = sessionRef.current.generation;
     if (generation) obsoleteGenerationsRef.current = [...obsoleteGenerationsRef.current, generation].slice(-8);
     sessionRef.current = { accepting: false, roomId: "", generation: null, hostEpoch: 0, awaiting: false };
+    setResumeKey(null);
     Object.assign(syncDiagnostics.current, { drift: null, mode: "idle", revision: null });
     setPlaybackError("");
   }, []);
@@ -289,7 +337,7 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
     sessionRef.current = { accepting: true, roomId: nextRoomId, generation: null, hostEpoch: 0, awaiting: true, reconnecting };
   }, [resetPlayback]);
 
-  const receiveHostInfo = useCallback(({ generation, hostEpoch, roomId }) => {
+  const receiveHostInfo = useCallback(({ generation, hostEpoch, roomId, isHost }) => {
     const session = sessionRef.current;
     if (!session.accepting || (roomId && session.roomId && roomId !== session.roomId)) return false;
     if (session.generation && generation !== session.generation) return false;
@@ -299,14 +347,19 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
       if (roomId) session.roomId = roomId;
       obsoleteGenerationsRef.current = obsoleteGenerationsRef.current.filter((value) => value !== generation);
     }
-    session.awaiting = false;
     if (hostEpoch < session.hostEpoch) return false;
+    if (session.awaiting) session.initialHost = !session.reconnecting && isHost === true && hostEpoch === 0;
+    session.awaiting = false;
+    if (!isHost || hostEpoch !== 0) {
+      session.initialHost = false;
+      invalidateResume();
+    }
     if (Number.isSafeInteger(hostEpoch) && hostEpoch > session.hostEpoch) {
       session.hostEpoch = hostEpoch;
       commandRef.current.pending = false;
     }
     return true;
-  }, []);
+  }, [invalidateResume]);
 
   const establishPlayback = useCallback(({ roomId, generation, hostEpoch }) => {
     const session = sessionRef.current;
@@ -319,13 +372,18 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
     if (session.reconnecting) {
       session.confirmedAt = clientNow();
       if (!pendingSyncRef.current?.isPlaying) onVideoReady();
+    } else if (session.initialHost && generation && hostEpoch === 0 && !commandRef.current.sequence && freshPause(pendingSyncRef.current, clientNow(), serverNow())) {
+      session.resumeKey = {};
+      setResumeKey(session.resumeKey);
     }
+    session.initialHost = false;
     return true;
-  }, [clientNow, onVideoReady]);
+  }, [clientNow, serverNow, onVideoReady]);
 
   return {
     videoRef,
     playbackError,
+    resumeHost: resumeKey && isHost ? resumeHost : null,
     syncDiagnostics,
     onVideoReady,
     receiveVideoSync,

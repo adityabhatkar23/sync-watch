@@ -145,6 +145,7 @@
 }
 
 @container (width < 34rem) {
+  .player-feedback:has(button) { grid-row: 1 / 2; }
   .player-bar {
     --button-size: min(2.5rem, 9.5cqw);
     padding-inline: 3cqw;
