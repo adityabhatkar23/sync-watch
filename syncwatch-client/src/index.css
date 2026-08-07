@@ -103,6 +103,8 @@
   object-fit: contain;
 }
 
+.player-preview-unavailable { display: block; max-width: 5rem; }
+
 .player-menu {
   @apply relative row-start-1 col-start-1 min-h-0 self-end justify-self-end overflow-y-auto overscroll-contain rounded-lg border border-white/15 bg-near-black/95 p-2 text-sm shadow-lg;
   color-scheme: dark;

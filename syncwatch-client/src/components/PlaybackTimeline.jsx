@@ -17,6 +17,7 @@ export function PlaybackTimeline({ videoRef, file, enabled, seek, onScrub }) {
   const [remaining, setRemaining] = useState(false);
   const [hover, setHover] = useState(null);
   const [preview, setPreview] = useState(null);
+  const [unavailable, setUnavailable] = useState(false);
   const drag = useRef(null);
   const canvasRef = useRef(null);
   const thumbnails = useRef(null);
@@ -32,7 +33,7 @@ export function PlaybackTimeline({ videoRef, file, enabled, seek, onScrub }) {
   }, [onScrub]);
 
   useLayoutEffect(() => {
-    const previews = file ? createThumbnails(file) : null;
+    const previews = file ? createThumbnails(file, setUnavailable) : null;
     thumbnails.current = previews;
     return () => {
       previews?.dispose();
@@ -43,7 +44,7 @@ export function PlaybackTimeline({ videoRef, file, enabled, seek, onScrub }) {
 
   useLayoutEffect(() => {
     thumbnails.current?.request(bucket, canvasRef.current);
-  }, [bucket]);
+  }, [bucket, file]);
 
   useLayoutEffect(() => {
     if (!interactive && drag.current) drag.current.canSeek = false;
@@ -99,7 +100,9 @@ export function PlaybackTimeline({ videoRef, file, enabled, seek, onScrub }) {
           if (drag.current?.id === event.pointerId) setPreview(position(event));
           else if (!drag.current && file && duration && event.pointerType === "mouse") setHover(position(event));
         }}
-        onPointerLeave={() => setHover(null)} onPointerCancel={cancel} onLostPointerCapture={cancel}
+        onPointerLeave={() => setHover(null)} onPointerCancel={cancel} onLostPointerCapture={() => {
+          if (drag.current) cancel();
+        }}
         onPointerUp={(event) => {
           const start = drag.current;
           if (event.pointerId !== start?.id) return;
@@ -108,6 +111,11 @@ export function PlaybackTimeline({ videoRef, file, enabled, seek, onScrub }) {
             seek(position(event));
           }
           cancel();
+          const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect();
+          if (event.pointerType === "mouse" && event.clientX >= left && event.clientX <= right &&
+              event.clientY >= top && event.clientY <= bottom) {
+            setHover(position(event));
+          }
         }}>
         <div className="player-rail">
           {ranges.map((range, index) => <span key={index} className="absolute h-full bg-white/35" style={range} />)}
@@ -118,6 +126,7 @@ export function PlaybackTimeline({ videoRef, file, enabled, seek, onScrub }) {
         {target !== null && <span className="player-preview" style={{ "--position": `${target / duration * 100}%` }}>
           <canvas ref={canvasRef} width={160} height={90} hidden aria-hidden="true" />
           {clock(target)}
+          {unavailable && <span className="player-preview-unavailable">Preview unavailable</span>}
         </span>}
       </div>
       <button type="button" className="player-time" aria-label={remaining ? "Show elapsed time" : "Show remaining time"} onClick={() => setRemaining(!remaining)}>

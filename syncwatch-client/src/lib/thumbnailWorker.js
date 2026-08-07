@@ -41,6 +41,7 @@ self.onmessage = async ({ data: { file, time } }) => {
     self.postMessage(bitmap, [bitmap]);
   } catch {
     input?.dispose();
-    self.postMessage(false);
+    // An indexed seek or decode can fail for one region of an otherwise usable file.
+    self.postMessage(sink ? "retry" : "unavailable");
   }
 };
