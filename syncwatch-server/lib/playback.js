@@ -36,6 +36,19 @@ function publishPlayback(io, roomId, room, socketId, { type, currentTime, playba
 
 function registerPlaybackHandlers(socket, rooms, io) {
   let lastSnapshotAt = -Infinity;
+  const legacyGenerations = new Map();
+  let versionedPlayback = false;
+
+  function rememberGeneration(roomId, generation) {
+    if (!versionedPlayback && !legacyGenerations.has(roomId) && legacyGenerations.size < 32) {
+      legacyGenerations.set(roomId, generation);
+    }
+  }
+
+  socket.onAnyOutgoing?.((event, info) => {
+    if (event === "room-created") rememberGeneration(info.roomId, info.generation);
+  });
+
   socket.on("sync-request", (payload) => {
     const { roomId, generation } = payload || {};
     if (!isValidRoomId(roomId) || typeof generation !== "string") return;
@@ -59,19 +72,20 @@ function registerPlaybackHandlers(socket, rooms, io) {
       !["play", "pause", "seek"].includes(type) ||
       !Number.isFinite(currentTime) ||
       currentTime < 0 ||
-      (payload.playbackRate !== undefined && (!Number.isFinite(payload.playbackRate) || payload.playbackRate < 0.25 || payload.playbackRate > 4)) ||
-      (payload.sequence !== undefined && (!Number.isSafeInteger(payload.sequence) || payload.sequence < 1))
+      (payload.playbackRate !== undefined && (!Number.isFinite(payload.playbackRate) || payload.playbackRate < 0.25 || payload.playbackRate > 4))
     ) return;
 
     const room = rooms[roomId];
-    if (!room) return;
-    if (room.users[socket.id] !== room.hostUserId) return;
-    if ([payload.generation, payload.hostEpoch, payload.sequence].some((value) => value !== undefined) &&
-      (typeof payload.generation !== "string" || !Number.isSafeInteger(payload.hostEpoch) || !Number.isSafeInteger(payload.sequence))) return;
-    if (payload.generation !== undefined && payload.generation !== room.generation) return;
-    if (payload.hostEpoch !== undefined && payload.hostEpoch !== room.state.hostEpoch) return;
-    const previousSequence = room.commandSequences[socket.id] || 0;
-    if (payload.sequence !== undefined && payload.sequence <= previousSequence) return;
+    if (!room || socket.data.roomId !== roomId || !socket.rooms.has(roomId) ||
+      room.users[socket.id] !== socket.user.id || socket.user.id !== room.hostUserId) return;
+
+    const legacy = !["generation", "hostEpoch", "sequence"].some((key) => Object.hasOwn(payload, key));
+    if (legacy) {
+      if (versionedPlayback || room.state.hostEpoch !== 0) return;
+      rememberGeneration(roomId, room.generation);
+      if (legacyGenerations.get(roomId) !== room.generation) return;
+    } else if (payload.generation !== room.generation || payload.hostEpoch !== room.state.hostEpoch ||
+      !Number.isSafeInteger(payload.sequence) || payload.sequence <= (room.commandSequences[socket.id] || 0)) return;
 
     // Another host tab can start the room before its update reaches the resume prompt.
     if (payload.resume === true && room.state.revision !== 0) {
@@ -83,6 +97,7 @@ function registerPlaybackHandlers(socket, rooms, io) {
       return;
     }
 
+    if (!legacy) versionedPlayback = true;
     publishPlayback(io, roomId, room, socket.id, payload);
   });
 }
