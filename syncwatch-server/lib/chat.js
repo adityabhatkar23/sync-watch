@@ -23,6 +23,13 @@ function notifyMembership(io, roomId, room, userId, name, type) {
   io.to(roomId).emit("chat-message", event);
 }
 
+function sendChatHistory(socket, roomId, room) {
+  const { sequence, evictedThrough, messages } = room.chat;
+  socket.emit("chat-history", {
+    roomId, generation: room.generation, highWater: sequence, evictedThrough, messages: messages.slice(),
+  });
+}
+
 function registerChatHandler(socket, rooms, io) {
   socket.on("chat-send", (...args) => {
     const acknowledge = args.pop();
@@ -30,8 +37,8 @@ function registerChatHandler(socket, rooms, io) {
     const reject = (error) => acknowledge({ ok: false, error });
     const [payload] = args;
     if (args.length !== 1 || !payload || typeof payload !== "object" || Array.isArray(payload) ||
-      Object.keys(payload).length !== 4) return reject("invalid-message");
-    const { roomId, generation, clientId, text } = payload;
+      Object.keys(payload).length !== (Object.hasOwn(payload, "afterSequence") ? 5 : 4)) return reject("invalid-message");
+    const { roomId, generation, clientId, text, afterSequence } = payload;
     if (!isValidRoomId(roomId) || socket.data.roomId !== roomId || !socket.rooms.has(roomId)) return reject("wrong-room");
     const room = rooms[roomId];
     const userId = socket.user.id;
@@ -41,11 +48,14 @@ function registerChatHandler(socket, rooms, io) {
       /[\uD800-\uDFFF]/u.test(text) || jsonBytes(payload) > maxPayloadBytes) return reject("invalid-message");
 
     const chat = room.chat;
+    if (afterSequence !== undefined && (!Number.isSafeInteger(afterSequence) || afterSequence < 0 ||
+      afterSequence > chat.sequence)) return reject("invalid-message");
     const previous = chat.messages.find((message) => message.userId === userId && message.clientId === clientId);
     if (previous) {
       if (previous.text !== text) return reject("id-conflict");
-      return acknowledge({ ok: true, message: previous });
+      return acknowledge({ ok: true, message: previous, evictedThrough: chat.evictedThrough });
     }
+    if (afterSequence < chat.evictedThrough) return reject("retry-expired");
 
     const windowStart = Date.now() - 10000;
     const recent = chat.messages.filter((message) => message.timestamp > windowStart);
@@ -58,11 +68,13 @@ function registerChatHandler(socket, rooms, io) {
     chat.bytes += bytes + (chat.messages.length ? 1 : 0);
     chat.messages.push(message);
     while (chat.messages.length > maxMessages || chat.bytes > maxRoomBytes) {
-      chat.bytes -= jsonBytes(chat.messages.shift()) + 1;
+      const removed = chat.messages.shift();
+      chat.evictedThrough = removed.sequence;
+      chat.bytes -= jsonBytes(removed) + 1;
     }
-    io.to(roomId).emit("chat-message", message);
-    acknowledge({ ok: true, message });
+    io.to(roomId).emit("chat-message", { ...message, evictedThrough: chat.evictedThrough });
+    acknowledge({ ok: true, message, evictedThrough: chat.evictedThrough });
   });
 }
 
-module.exports = { notifyMembership, registerChatHandler };
+module.exports = { notifyMembership, registerChatHandler, sendChatHistory };

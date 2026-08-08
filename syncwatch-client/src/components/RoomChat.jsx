@@ -37,7 +37,7 @@ function Composer({ chat, userId, outgoing, connected }) {
   const text = outgoing?.text ?? draft;
   const length = [...text].length;
   const pending = outgoing && !outgoing.error;
-  const disabled = !connected || pending || !text.trim() || length > 2000;
+  const disabled = !connected || pending || outgoing?.expired || !text.trim() || length > 2000;
 
   function submit(event) {
     event.preventDefault();
@@ -67,7 +67,8 @@ function Composer({ chat, userId, outgoing, connected }) {
         <span className={length > 2000 ? "text-red-300" : "tabular-nums"}>{length}/2000</span>
       </div>
       <p role="status" className="mt-1 text-xs text-ice-blue empty:hidden">
-        {pending ? "Sending…" : outgoing?.error ? `${outgoing.error} Retry or edit your message.` : length > 2000 ? "Message exceeds 2,000 characters." : ""}
+        {pending ? "Sending…" : outgoing?.expired ? `${outgoing.error} Edit to start a new message.` :
+          outgoing?.error ? `${outgoing.error} Retry or edit your message.` : length > 2000 ? "Message exceeds 2,000 characters." : ""}
       </p>
     </form>
   );
@@ -90,7 +91,7 @@ function Participants({ readiness, userId }) {
 }
 
 export function RoomChat({ chat, userId, readiness }) {
-  const { messages, connected, generation, outgoing } = useSyncExternalStore(chat.subscribe, chat.getSnapshot);
+  const { messages, connected, roomId, generation, outgoing, evictedThrough } = useSyncExternalStore(chat.subscribe, chat.getSnapshot);
   const [open, setOpen] = useState(false);
   const [participants, setParticipants] = useState(false);
   const toggle = useRef(null);
@@ -141,10 +142,11 @@ export function RoomChat({ chat, userId, readiness }) {
             onScroll={({ currentTarget }) => {
               nearBottom.current = currentTarget.scrollHeight - currentTarget.scrollTop - currentTarget.clientHeight <= 48;
             }}>
+            {evictedThrough > 0 && <p className="text-xs text-zinc-300">Older messages are no longer available.</p>}
             {!messages.length && <p className="text-zinc-300">No messages yet.</p>}
             {messages.map((message) => <ChatMessage key={message.id} message={message} own={message.userId === userId} />)}
           </div>
-          <Composer key={generation} chat={chat} userId={userId} outgoing={outgoing} connected={connected} />
+          <Composer key={`${roomId}:${generation}`} chat={chat} userId={userId} outgoing={outgoing} connected={connected} />
         </div>
       </aside>
     </>

@@ -2,7 +2,7 @@ const { generateRoomCode, isValidRoomId } = require("./roomCode");
 const { getPlaybackState } = require("./playback");
 const { registerMediaHandler, updateMediaMatches } = require("./mediaMatch");
 const { queueReadiness, registerReadinessHandler } = require("./readiness");
-const { notifyMembership, registerChatHandler } = require("./chat");
+const { notifyMembership, registerChatHandler, sendChatHistory } = require("./chat");
 const { serverNow } = require("./clock");
 const { randomUUID } = require("crypto");
 
@@ -81,7 +81,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
         hostUserId: userId,
         users: { [socket.id]: userId },
         names: { [socket.id]: name },
-        chat: { messages: [], bytes: 2, sequence: 0 },
+        chat: { messages: [], bytes: 2, sequence: 0, evictedThrough: 0 },
         readinessSequence: 0,
         generation: randomUUID(),
         commandSequences: {},
@@ -93,6 +93,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
       socket.emit("host-info", { isHost: true, hostEpoch: 0, generation: rooms[roomId].generation, roomId });
       socket.emit("sync-video", getPlaybackState(rooms[roomId].state, roomId, rooms[roomId].generation));
       socket.emit("room-created", { roomId, generation: rooms[roomId].generation, hostEpoch: 0 });
+      sendChatHistory(socket, roomId, rooms[roomId]);
       notifyMembership(io, roomId, rooms[roomId], userId, name, "join");
       queueReadiness(io, roomId, rooms[roomId]);
     });
@@ -124,6 +125,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
 
       socket.emit("sync-video", getPlaybackState(rooms[roomId].state, roomId, rooms[roomId].generation));
       socket.emit("room-created", { roomId, generation: rooms[roomId].generation, hostEpoch: rooms[roomId].state.hostEpoch });
+      sendChatHistory(socket, roomId, rooms[roomId]);
       if (firstTab) notifyMembership(io, roomId, rooms[roomId], userId, name, "join");
       // A new tab needs the roster even if its account is already represented.
       rooms[roomId].lastReadiness = null;
