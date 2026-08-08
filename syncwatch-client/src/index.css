@@ -50,6 +50,13 @@
 }
 
 .room-panel button:disabled { @apply cursor-not-allowed opacity-50; }
+.message-actions { @apply mt-1 flex flex-wrap items-center gap-1 text-xs text-zinc-300; }
+.message-actions button {
+  @apply inline-flex min-h-7 min-w-7 items-center justify-center gap-1 px-1 enabled:hover:bg-deep-navy enabled:hover:text-ice-blue aria-expanded:text-ice-blue aria-pressed:bg-deep-navy aria-pressed:text-ice-blue;
+}
+@media (pointer: coarse) {
+  .message-actions button { @apply min-h-9 min-w-9; }
+}
 .room-toggle:focus-visible, .room-panel:focus-visible, .room-panel :focus-visible {
   outline: 2px solid var(--color-ice-blue);
   outline-offset: -2px;

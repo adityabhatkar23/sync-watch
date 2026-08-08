@@ -82,7 +82,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
         hostUserId: userId,
         users: { [socket.id]: userId },
         names: { [socket.id]: name },
-        chat: { messages: [], bytes: 2, sequence: 0, evictedThrough: 0 },
+        chat: { messages: [], bytes: 2, sequence: 0, evictedThrough: 0, fingerprints: new Map(), actions: [] },
         typing: new Map(),
         typingSignals: [],
         readinessSequence: 0,

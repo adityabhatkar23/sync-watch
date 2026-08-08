@@ -1,5 +1,5 @@
 import { memo, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { MessageSquare, RotateCcw, Send, Star, User, Users, X } from "lucide-react";
+import { MessageSquare, Pencil, Reply, RotateCcw, Send, SmilePlus, Star, Trash2, User, Users, X } from "lucide-react";
 import { matchLabels, readinessLabels } from "../lib/roomLabels";
 
 const messageTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
@@ -13,8 +13,111 @@ function MemberName({ name, own, role }) {
   );
 }
 
-const ChatMessage = memo(function ChatMessage({ message, own }) {
-  const { name, type, timestamp, role, text } = message;
+const emojis = ["👍", "❤️", "😂", "😮", "😢"];
+
+function Quote({ parent }) {
+  return (
+    <blockquote className="min-w-0 truncate border-l-2 border-ice-blue pl-2 text-xs text-zinc-300">
+      {!parent || parent.deleted ? "Message unavailable" : <><bdi className="font-semibold">{parent.name}</bdi> · <bdi>{parent.text}</bdi></>}
+    </blockquote>
+  );
+}
+
+function MessageActions({ chat, message, userId, connected, canReply, input }) {
+  const [mode, setMode] = useState("");
+  const [draft, setDraft] = useState("");
+  const [version, setVersion] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const trigger = useRef(null);
+  const editor = useRef(null);
+  const cancel = useRef(null);
+  const disabled = busy || !connected;
+
+  useLayoutEffect(() => {
+    if (mode === "edit") editor.current.focus({ preventScroll: true });
+    if (mode === "delete") cancel.current.focus({ preventScroll: true });
+    if (!mode) trigger.current?.focus({ preventScroll: true });
+  }, [mode]);
+
+  function choose(event, action) {
+    trigger.current = event.currentTarget;
+    setError("");
+    setVersion(message.version);
+    setDraft(action === "edit" && mode !== action ? message.text : "");
+    setMode(mode === action ? "" : action);
+  }
+
+  function dismiss() {
+    setMode("");
+    setDraft("");
+    setError("");
+  }
+
+  async function apply(changes) {
+    setBusy(true);
+    const reason = await chat.act(message.id, changes);
+    setBusy(false);
+    if (reason) setError(reason);
+    else dismiss();
+  }
+
+  const editing = mode === "edit";
+  const length = [...draft].length;
+  const reactions = emojis.map((emoji) => {
+    const users = message.reactions[emoji] || [];
+    if (!users.length && mode !== "react") return null;
+    const active = users.includes(userId);
+    return <button type="button" key={emoji} aria-pressed={active} disabled={disabled}
+      aria-label={`${emoji} reaction, ${users.length}`} onClick={() => apply({ action: "react", emoji, active: !active })}>
+      {emoji} {users.length || ""}
+    </button>;
+  });
+  return (
+    <div onKeyDown={(event) => {
+      if (event.key !== "Escape" || !mode || event.nativeEvent.isComposing || event.keyCode === 229) return;
+      event.stopPropagation();
+      event.preventDefault();
+      if (!busy) dismiss();
+    }}>
+      {editing ? (
+        <textarea ref={editor} className="mt-1 w-full resize-none border border-ice-blue p-1" rows={3} dir="auto"
+          aria-label="Edit message text" maxLength={4001} readOnly={busy} value={draft} onChange={(event) => setDraft(event.target.value)} />
+      ) : <p dir="auto" className="mt-0.5 whitespace-pre-wrap">{message.text}</p>}
+      <div className="message-actions">
+        <button type="button" aria-label="Reply to message" disabled={!canReply || disabled} onClick={() => {
+          trigger.current = null;
+          dismiss();
+          chat.reply(message.id);
+          input.current.focus({ preventScroll: true });
+        }}><Reply size={15} /></button>
+        <button type="button" aria-label="React to message" disabled={disabled} aria-expanded={mode === "react"}
+          onClick={(event) => choose(event, "react")}><SmilePlus size={15} /></button>
+        {userId === message.userId && <>
+          <button type="button" aria-label="Edit message" disabled={disabled} aria-expanded={editing}
+            onClick={(event) => choose(event, "edit")}><Pencil size={14} /></button>
+          <button type="button" aria-label="Delete message" disabled={disabled} aria-expanded={mode === "delete"}
+            onClick={(event) => choose(event, "delete")}><Trash2 size={14} /></button>
+        </>}
+        {!mode && reactions}
+      </div>
+      {mode && <div className="message-actions">
+        {mode === "react" ? reactions : <>
+          {editing && <span className={length > 2000 ? "text-red-300" : "text-zinc-300"}>{length}/2000</span>}
+          <button type="button" className="font-semibold text-ice-blue" disabled={disabled || (editing && (!draft.trim() || length > 2000))}
+            onClick={() => apply(editing ? { action: "edit", version, text: draft } : { action: "delete", version })}>
+            {editing ? "Save edit" : "Confirm delete"}
+          </button>
+        </>}
+        <button type="button" ref={cancel} disabled={busy} onClick={dismiss}>Cancel</button>
+      </div>}
+      {error && <p role="alert" className="text-xs text-red-300">{error}</p>}
+    </div>
+  );
+}
+
+const ChatMessage = memo(function ChatMessage({ message, parent, userId, chat, connected, canReply, input }) {
+  const { name, type, timestamp, role } = message;
   const time = <time className="shrink-0 text-xs tabular-nums text-zinc-300" dateTime={new Date(timestamp).toISOString()}>{messageTime.format(timestamp)}</time>;
   if (type !== "text") return (
     <p className="flex justify-between gap-2 text-xs text-zinc-300">
@@ -24,20 +127,32 @@ const ChatMessage = memo(function ChatMessage({ message, own }) {
   return (
     <div>
       <div className="flex items-baseline justify-between gap-2 text-xs">
-        <MemberName name={name} own={own} role={role} />{time}
+        <MemberName name={name} own={message.userId === userId} role={role} />
+        {message.edited && <span className="text-zinc-300">Edited</span>}{time}
       </div>
-      <p dir="auto" className="mt-0.5 whitespace-pre-wrap">{text}</p>
+      {message.replyTo && <Quote parent={parent} />}
+      {message.deleted ? <p className="text-xs italic text-zinc-300">Message deleted</p> :
+        <MessageActions chat={chat} message={message} userId={userId} connected={connected} canReply={canReply} input={input} />}
     </div>
   );
 });
 
-function Composer({ chat, userId, outgoing, connected }) {
+function Composer({ chat, userId, outgoing, connected, input, replyTo, parent }) {
   const [draft, setDraft] = useState("");
-  const input = useRef(null);
   const text = outgoing?.text ?? draft;
   const length = [...text].length;
   const pending = outgoing && !outgoing.error;
-  const disabled = !connected || pending || outgoing?.expired || !text.trim() || length > 2000;
+  const disabled = !connected || pending || outgoing?.expired || !text.trim() || length > 2000 ||
+    (replyTo && !outgoing && (!parent || parent.deleted));
+
+  function cancelReply() {
+    if (outgoing) {
+      setDraft(text);
+      chat.edit();
+    }
+    chat.reply(null);
+    input.current.focus({ preventScroll: true });
+  }
 
   function submit(event) {
     event.preventDefault();
@@ -47,7 +162,17 @@ function Composer({ chat, userId, outgoing, connected }) {
   }
 
   return (
-    <form className="border-t border-accent-white/30 p-3" onSubmit={submit}>
+    <form className="border-t border-accent-white/30 p-3" onSubmit={submit} onKeyDown={(event) => {
+      if (event.key !== "Escape" || !replyTo || pending || event.nativeEvent.isComposing || event.keyCode === 229) return;
+      event.stopPropagation();
+      event.preventDefault();
+      cancelReply();
+    }}>
+      {replyTo && <div className="mb-1 flex items-center justify-between gap-1">
+        <Quote parent={parent} />
+        <button type="button" aria-label="Cancel reply" className="shrink-0 p-1.5 hover:text-ice-blue" disabled={Boolean(pending)}
+          onClick={cancelReply}><X size={16} /></button>
+      </div>}
       <div className="flex items-end gap-2">
         <textarea ref={input} rows={2} aria-label="Chat message" aria-describedby="chat-help" placeholder="Message the room…"
           className="min-w-0 flex-1 resize-none border border-accent-white/50 p-2" dir="auto" maxLength={4001}
@@ -92,14 +217,19 @@ function Participants({ readiness, userId }) {
 }
 
 export function RoomChat({ chat, userId, readiness }) {
-  const { messages, connected, roomId, generation, outgoing, evictedThrough, typing, readThrough } = useSyncExternalStore(chat.subscribe, chat.getSnapshot);
+  const state = useSyncExternalStore(chat.subscribe, chat.getSnapshot);
+  const { messages, connected, roomId, generation, outgoing, evictedThrough, typing, readThrough } = state;
+  const byId = new Map(messages.map((message) => [message.id, message]));
+  const replyTo = outgoing?.replyTo ?? state.replyTo;
+  const newest = messages.at(-1)?.sequence;
   const writers = typing.filter(({ id }) => id !== userId);
   const unread = readThrough === null ? 0 : messages.filter((item) =>
-    item.type === "text" && item.userId !== userId && item.sequence > readThrough).length;
+    item.type === "text" && !item.deleted && item.userId !== userId && item.sequence > readThrough).length;
   const toggleLabel = unread ? `Toggle chat, ${unread} unread ${unread === 1 ? "message" : "messages"}` : "Toggle chat";
   const [open, setOpen] = useState(false);
   const [participants, setParticipants] = useState(false);
   const toggle = useRef(null);
+  const input = useRef(null);
   const panel = useRef(null);
   const log = useRef(null);
   const end = useRef(null);
@@ -115,13 +245,13 @@ export function RoomChat({ chat, userId, readiness }) {
 
   useLayoutEffect(() => {
     if (open && !participants && nearBottom.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [open, participants, messages]);
+  }, [open, participants, newest]);
 
   useLayoutEffect(() => {
     if (!open || participants || !unread) return;
     const marker = end.current;
     const observer = new IntersectionObserver((entries) => {
-      if (entries.at(-1).isIntersecting && !document.hidden && !document.fullscreenElement) chat.markRead(messages.at(-1).sequence);
+      if (entries.at(-1).isIntersecting && !document.hidden && !document.fullscreenElement) chat.markRead(newest);
     });
     function observe() {
       observer.takeRecords();
@@ -137,7 +267,7 @@ export function RoomChat({ chat, userId, readiness }) {
       document.removeEventListener("visibilitychange", observe);
       document.removeEventListener("fullscreenchange", observe);
     };
-  }, [open, participants, messages, unread, chat]);
+  }, [open, participants, newest, unread, chat]);
 
   function close() {
     chat.setTyping(false);
@@ -187,11 +317,13 @@ export function RoomChat({ chat, userId, readiness }) {
             <div className="space-y-3">
               {evictedThrough > 0 && <p className="text-xs text-zinc-300">Older messages are no longer available.</p>}
               {!messages.length && <p className="text-zinc-300">No messages yet.</p>}
-              {messages.map((message) => <ChatMessage key={message.id} message={message} own={message.userId === userId} />)}
+              {messages.map((message) => <ChatMessage key={message.id} message={message} parent={byId.get(message.replyTo)}
+                userId={userId} chat={chat} connected={connected} canReply={!outgoing} input={input} />)}
             </div>
             <div ref={end} className="h-px" />
           </div>
-          <Composer key={`${roomId}:${generation}`} chat={chat} userId={userId} outgoing={outgoing} connected={connected} />
+          <Composer key={`${roomId}:${generation}`} chat={chat} userId={userId} outgoing={outgoing} connected={connected}
+            input={input} replyTo={replyTo} parent={byId.get(replyTo)} />
         </div>
       </aside>
     </>

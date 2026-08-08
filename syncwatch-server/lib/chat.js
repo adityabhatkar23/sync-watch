@@ -1,13 +1,31 @@
-const { randomUUID } = require("crypto");
+const { createHash, randomUUID } = require("crypto");
 const { isValidRoomId } = require("./roomCode");
 
 const maxMessages = 200;
 const maxRoomBytes = 1024 * 1024;
 const maxPayloadBytes = 12 * 1024;
 const maxMessageBytes = 16 * 1024;
+const emojis = ["👍", "❤️", "😂", "😮", "😢"];
 
 function jsonBytes(value) {
   return Buffer.byteLength(JSON.stringify(value));
+}
+
+function validText(text) {
+  return typeof text === "string" && text.trim() && text.length <= 4000 && [...text].length <= 2000 &&
+    !/[\uD800-\uDFFF]/u.test(text);
+}
+
+function validReference(id) {
+  return typeof id === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id);
+}
+
+function limitedAction(chat, userId) {
+  const now = Date.now();
+  chat.actions = chat.actions.filter((entry) => entry.time > now - 10000);
+  if (chat.actions.length >= 100 || chat.actions.filter((entry) => entry.userId === userId).length >= 20) return true;
+  chat.actions.push({ userId, time: now });
+  return false;
 }
 
 function chatEvent(roomId, room, userId, name, type) {
@@ -75,44 +93,104 @@ function registerChatHandler(socket, rooms, io) {
     if (!alreadyTyping) sendTyping(io.to(roomId), roomId, room);
   });
 
+  socket.on("chat-action", (...args) => {
+    const acknowledge = args.pop();
+    if (typeof acknowledge !== "function") return;
+    const reject = (error) => acknowledge({ ok: false, error });
+    const [payload] = args;
+    if (args.length !== 1 || !payload || typeof payload !== "object" || Array.isArray(payload)) return reject("invalid-action");
+    const { roomId, generation, action, messageId, version, text, emoji, active } = payload;
+    const room = memberRoom(roomId, generation);
+    if (!room) return reject("wrong-room");
+    const userId = socket.user.id;
+    const { chat } = room;
+    if (limitedAction(chat, userId)) return reject("rate-limited");
+    if (!validReference(messageId) || !["react", "edit", "delete"].includes(action) ||
+      Object.keys(payload).length !== (action === "delete" ? 5 : 6)) return reject("invalid-action");
+    if (action === "react") {
+      if (!emojis.includes(emoji) || typeof active !== "boolean") return reject("invalid-action");
+    } else if (!Number.isSafeInteger(version) || version < 0 || (action === "edit" && !validText(text))) {
+      return reject("invalid-action");
+    }
+    if (jsonBytes(payload) > maxPayloadBytes) return reject("invalid-action");
+    const index = chat.messages.findIndex((item) => item.id === messageId);
+    const previous = chat.messages[index];
+    if (!previous || previous.deleted) return reject("unavailable");
+    const message = { ...previous, version: previous.version + 1 };
+    if (action === "react") {
+      const users = previous.reactions[emoji] || [];
+      if (users.includes(userId) === active) return acknowledge({ ok: true, message: previous });
+      if (active && users.length >= 100) return reject("reaction-limit");
+      message.reactions = { ...previous.reactions };
+      if (active) message.reactions[emoji] = [...users, userId];
+      else if (users.length === 1) delete message.reactions[emoji];
+      else message.reactions[emoji] = users.filter((id) => id !== userId);
+    } else {
+      if (previous.userId !== userId) return reject("not-author");
+      if (version !== previous.version) return reject("stale-version");
+      if (action === "edit") {
+        message.text = text;
+        message.edited = true;
+      } else {
+        message.deleted = true;
+        message.text = "";
+        message.reactions = {};
+        delete message.replyTo;
+        delete message.edited;
+      }
+    }
+    const bytes = jsonBytes(message);
+    const total = chat.bytes - jsonBytes(previous) + bytes;
+    if (bytes > maxMessageBytes || total > maxRoomBytes) return reject("size-limit");
+    chat.bytes = total;
+    chat.messages[index] = message;
+    io.to(roomId).emit("chat-update", message);
+    acknowledge({ ok: true, message });
+  });
+
   socket.on("chat-send", (...args) => {
     const acknowledge = args.pop();
     if (typeof acknowledge !== "function") return;
     const reject = (error) => acknowledge({ ok: false, error });
     const [payload] = args;
     if (args.length !== 1 || !payload || typeof payload !== "object" || Array.isArray(payload) ||
-      Object.keys(payload).length !== (Object.hasOwn(payload, "afterSequence") ? 5 : 4)) return reject("invalid-message");
-    const { roomId, generation, clientId, text, afterSequence } = payload;
+      Object.keys(payload).length !== 4 + Number(Object.hasOwn(payload, "afterSequence")) + Number(Object.hasOwn(payload, "replyTo"))) return reject("invalid-message");
+    const { roomId, generation, clientId, text, afterSequence, replyTo } = payload;
     const room = memberRoom(roomId, generation);
     if (!room) return reject("wrong-room");
     const userId = socket.user.id;
     if (typeof clientId !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(clientId) ||
-      typeof text !== "string" || !text.trim() || text.length > 4000 || [...text].length > 2000 ||
-      /[\uD800-\uDFFF]/u.test(text) || jsonBytes(payload) > maxPayloadBytes) return reject("invalid-message");
+      !validText(text) || (replyTo !== undefined && !validReference(replyTo))) return reject("invalid-message");
 
     const chat = room.chat;
     if (afterSequence !== undefined && (!Number.isSafeInteger(afterSequence) || afterSequence < 0 ||
       afterSequence > chat.sequence)) return reject("invalid-message");
+    if (jsonBytes(payload) > maxPayloadBytes) return reject("invalid-message");
     stopTyping(io, roomId, room, socket.id);
+    const fingerprint = createHash("sha256").update(JSON.stringify([text, replyTo])).digest();
     const previous = chat.messages.find((message) => message.userId === userId && message.clientId === clientId);
     if (previous) {
-      if (previous.text !== text) return reject("id-conflict");
+      if (!chat.fingerprints.get(previous.id).equals(fingerprint)) return reject("id-conflict");
       return acknowledge({ ok: true, message: previous, evictedThrough: chat.evictedThrough });
     }
     if (afterSequence < chat.evictedThrough) return reject("retry-expired");
+    if (replyTo && !chat.messages.some((item) => item.id === replyTo && !item.deleted)) return reject("unavailable");
 
     const windowStart = Date.now() - 10000;
     const recent = chat.messages.filter((message) => message.timestamp > windowStart);
     if (recent.length >= 40 || recent.filter((message) => message.userId === userId).length >= 5) return reject("rate-limited");
 
-    const message = { ...chatEvent(roomId, room, userId, room.names[socket.id], "text"), clientId, text };
+    const message = { ...chatEvent(roomId, room, userId, room.names[socket.id], "text"), clientId, text,
+      version: 0, deleted: false, reactions: {}, ...(replyTo && { replyTo }) };
     const bytes = jsonBytes(message);
     if (bytes > maxMessageBytes) return reject("invalid-message");
     chat.sequence = message.sequence;
     chat.bytes += bytes + (chat.messages.length ? 1 : 0);
     chat.messages.push(message);
+    chat.fingerprints.set(message.id, fingerprint);
     while (chat.messages.length > maxMessages || chat.bytes > maxRoomBytes) {
       const removed = chat.messages.shift();
+      chat.fingerprints.delete(removed.id);
       chat.evictedThrough = removed.sequence;
       chat.bytes -= jsonBytes(removed) + 1;
     }

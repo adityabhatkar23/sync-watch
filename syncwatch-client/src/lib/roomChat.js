@@ -1,6 +1,6 @@
 import { v4 as uuid } from "uuid";
 
-const emptyChat = { connected: false, messages: [], outgoing: null, highWater: -1, evictedThrough: 0, readThrough: null, typing: [] };
+const emptyChat = { connected: false, messages: [], outgoing: null, highWater: -1, evictedThrough: 0, readThrough: null, typing: [], replyTo: null };
 const retryWindow = 60000;
 
 function expiredAttempt(attempt) {
@@ -12,8 +12,10 @@ export function createRoomChat() {
   let retryTimer;
   let typingTimer;
   let nextTypingSignal = 0;
+  let membership;
   let state = emptyChat;
   const listeners = new Set();
+  const earlyUpdates = new Map();
 
   function update(next) {
     if (!next.outgoing || next.outgoing.expired) clearTimeout(retryTimer);
@@ -31,14 +33,25 @@ export function createRoomChat() {
       (message.type === "join" || message.type === "leave" || (message.type === "text" && typeof message.text === "string"));
   }
 
+  function latestMessage(message, current = earlyUpdates.get(message.id)) {
+    if (current?.sequence !== message.sequence) return message;
+    return current.deleted || current.version >= message.version ? current : message;
+  }
+
   function reconcile(entries, evictedThrough, highWater) {
     evictedThrough = Math.max(state.evictedThrough, evictedThrough);
-    const texts = entries.filter((item) => item.type === "text" && item.sequence > evictedThrough);
+    const texts = entries.filter((item) => item.type === "text" && item.sequence > evictedThrough).map((item) => {
+      const latest = latestMessage(item);
+      earlyUpdates.delete(item.id);
+      return latest;
+    });
+    for (const [id, item] of earlyUpdates) {
+      if (item.sequence <= evictedThrough || item.sequence <= highWater) earlyUpdates.delete(id);
+    }
     const notices = entries.filter((item) => item.type !== "text").slice(-50);
     const messages = [...texts.slice(-200), ...notices].sort((a, b) => a.sequence - b.sequence);
     let { outgoing } = state;
-    if (outgoing && texts.some((item) => item.userId === outgoing.userId && item.clientId === outgoing.clientId &&
-      item.text === outgoing.text)) outgoing = null;
+    if (outgoing && texts.some((item) => item.userId === outgoing.userId && item.clientId === outgoing.clientId)) outgoing = null;
     if (outgoing && evictedThrough > outgoing.afterSequence) outgoing = expiredAttempt(outgoing);
     update({ ...state, messages, outgoing, evictedThrough, highWater: highWater ?? state.highWater,
       readThrough: state.readThrough ?? highWater ?? null,
@@ -59,8 +72,31 @@ export function createRoomChat() {
       ids.add(message.id);
       previous = message.sequence;
     }
+    const retained = new Map(state.messages.map((item) => [item.id, item]));
+    const history = messages.map((message) => latestMessage(message, retained.get(message.id)));
     const live = state.messages.filter((item) => (item.type !== "text" || item.sequence > highWater) && !ids.has(item.id));
-    reconcile([...messages, ...live], evictedThrough, highWater);
+    reconcile([...history, ...live], evictedThrough, highWater);
+  }
+
+  function receiveUpdate(message) {
+    if (!validMessage(message) || message.type !== "text" || !Number.isSafeInteger(message.version) ||
+      message.version < 1 || message.sequence <= state.evictedThrough) return;
+    const index = state.messages.findIndex((item) => item.id === message.id);
+    const previous = state.messages[index];
+    if (!previous) {
+      if (message.sequence <= state.highWater) return;
+      if (state.outgoing && state.outgoing.clientId === message.clientId && state.outgoing.userId === message.userId) {
+        receive(message);
+        return;
+      }
+      earlyUpdates.set(message.id, latestMessage(message));
+      if (earlyUpdates.size > 200) earlyUpdates.delete(earlyUpdates.keys().next().value);
+      return;
+    }
+    if (previous.sequence !== message.sequence || latestMessage(message, previous) === previous) return;
+    const messages = state.messages.slice();
+    messages[index] = message;
+    update({ ...state, messages });
   }
 
   function receive(message) {
@@ -102,8 +138,10 @@ export function createRoomChat() {
   }
 
   function detach() {
+    membership = null;
     setTyping(false);
     socket?.off("chat-message", receive);
+    socket?.off("chat-update", receiveUpdate);
     socket?.off("chat-history", receiveHistory);
     socket?.off("room-typing", receiveTyping);
     socket = null;
@@ -117,17 +155,36 @@ export function createRoomChat() {
 
   function clear() {
     detach();
+    earlyUpdates.clear();
     update(emptyChat);
   }
 
   function connect(connection, { roomId, generation }) {
     detach();
     const previous = roomId === state.roomId && generation === state.generation ? state : emptyChat;
+    if (previous === emptyChat) earlyUpdates.clear();
+    membership = { roomId, generation };
     socket = connection;
     socket.on("chat-message", receive);
+    socket.on("chat-update", receiveUpdate);
     socket.on("chat-history", receiveHistory);
     socket.on("room-typing", receiveTyping);
     update({ ...previous, roomId, generation, connected: false, typing: [] });
+  }
+
+  async function act(messageId, changes) {
+    if (!socket?.connected || !state.connected) return "Disconnected.";
+    const scope = membership;
+    const response = await socket.timeout(8000).emitWithAck("chat-action", { ...scope, messageId, ...changes }).catch(() => null);
+    if (membership !== scope) return "Room connection changed.";
+    if (response?.ok) {
+      receiveUpdate(response.message);
+      return "";
+    }
+    if (response?.error === "rate-limited") return "Too many actions. Try again shortly.";
+    if (response?.error === "stale-version") return "Message changed. Reopen it to try again.";
+    if (response?.error === "size-limit" || response?.error === "reaction-limit") return "Message limit reached.";
+    return "Could not update this message.";
   }
 
   function send(text, userId) {
@@ -141,18 +198,20 @@ export function createRoomChat() {
     const clientId = outgoing?.clientId ?? uuid();
     const afterSequence = outgoing?.afterSequence ?? Math.max(state.highWater, state.messages.at(-1)?.sequence ?? 0);
     const expiresAt = outgoing?.expiresAt ?? Date.now() + retryWindow;
-    const attempt = { userId, text, clientId, afterSequence, expiresAt };
+    const replyTo = outgoing ? outgoing.replyTo : state.replyTo;
+    const attempt = { userId, text, clientId, afterSequence, expiresAt, replyTo };
     if (!outgoing) retryTimer = setTimeout(() => {
       if (state.outgoing?.clientId === clientId) update({ ...state, outgoing: expiredAttempt(state.outgoing) });
     }, retryWindow);
     setTyping(false);
-    update({ ...state, outgoing: attempt });
-    socket.timeout(8000).emit("chat-send", { roomId, generation, clientId, text, afterSequence }, (error, response) => {
+    update({ ...state, outgoing: attempt, replyTo: null });
+    socket.timeout(8000).emit("chat-send", { roomId, generation, clientId, text, afterSequence, ...(replyTo && { replyTo }) }, (error, response) => {
       if (state.outgoing !== attempt) return;
       if (!error && response?.ok) receive({ ...response.message, evictedThrough: response.evictedThrough });
       if (state.outgoing !== attempt) return;
       if (response?.error === "retry-expired") return update({ ...state, outgoing: expiredAttempt(attempt) });
-      const reason = response?.error === "rate-limited" ? "Too many messages. Wait a few seconds." :
+      const reason = response?.error === "unavailable" ? "Reply target unavailable." :
+        response?.error === "rate-limited" ? "Too many messages. Wait a few seconds." :
         error ? "Delivery unconfirmed." : "Message not sent.";
       update({ ...state, outgoing: { ...attempt, error: reason } });
     });
@@ -160,8 +219,9 @@ export function createRoomChat() {
   }
 
   return {
-    connect, disconnect, clear, send, markRead, setTyping,
-    edit: () => update({ ...state, outgoing: null }),
+    connect, disconnect, clear, send, markRead, setTyping, act,
+    reply: (replyTo) => update({ ...state, replyTo }),
+    edit: () => update({ ...state, replyTo: state.outgoing?.replyTo ?? null, outgoing: null }),
     getSnapshot: () => state,
     subscribe(listener) {
       listeners.add(listener);
