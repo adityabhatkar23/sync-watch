@@ -197,7 +197,7 @@ export function createRoomVoice() {
   function addPeer(info) {
     // shortcut: STUN cannot cross every NAT; add authenticated TURN when relay infrastructure is available.
     const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
-    const peer = { ...info, pc, queue: [], ice: [], running: false, closed: false, status: "Connecting", sentIce: 0, receivedIce: 0 };
+    const peer = { ...info, pc, queue: [], ice: [], running: false, closed: false, status: "Connecting", sentIce: 0, receivedIce: 0, createdAt: Date.now(), connectedAt: 0 };
     peers.set(info.connectionId, peer);
     for (const track of stream.getAudioTracks()) pc.addTrack(track, stream);
     pc.onicecandidate = ({ candidate }) => {
@@ -222,6 +222,7 @@ export function createRoomVoice() {
       if (transport === "connected") {
         clearTimeout(peer.timer);
         peer.status = "Connected";
+        if (!peer.connectedAt) peer.connectedAt = Date.now();
       } else if (transport === "disconnected") {
         peer.status = "Reconnecting";
         arm(peer, 6000);
@@ -289,6 +290,67 @@ export function createRoomVoice() {
     if (current(data)) leave("Not in voice", "Voice session ended. Join again when ready.");
   }
 
+  function memory() {
+    const value = performance.memory;
+    return value ? { usedJSHeapBytes: value.usedJSHeapSize, totalJSHeapBytes: value.totalJSHeapSize } : null;
+  }
+
+  async function peerDiagnostics(peer) {
+    const started = performance.now();
+    let report;
+    try { report = await peer.pc.getStats(); } catch { return null; }
+    if (!alive(peer)) return null;
+    const stats = [...report.values()];
+    const transport = stats.find((entry) => entry.type === "transport");
+    const pairs = stats.filter((entry) => entry.type === "candidate-pair");
+    // Prefer the transport's selected pair; fall back to nominated/succeeded traffic only while settling.
+    const pair = report.get(transport?.selectedCandidatePairId) ||
+      pairs.find((entry) => entry.nominated && entry.state === "succeeded") ||
+      pairs.sort((a, b) => (b.bytesReceived || 0) + (b.bytesSent || 0) - (a.bytesSent || 0) - (a.bytesReceived || 0))[0];
+    const local = pair ? report.get(pair.localCandidateId) : null;
+    const remote = pair ? report.get(pair.remoteCandidateId) : null;
+    const inbound = stats.find((entry) => entry.type === "inbound-rtp" && (entry.kind || entry.mediaType) === "audio");
+    const outbound = stats.find((entry) => entry.type === "outbound-rtp" && (entry.kind || entry.mediaType) === "audio");
+    const codec = inbound ? report.get(inbound.codecId) : null;
+    const jitterBufferSeconds = inbound?.jitterBufferEmittedCount > 0 ? inbound.jitterBufferDelay / inbound.jitterBufferEmittedCount : null;
+    const rttSeconds = pair?.currentRoundTripTime ?? remote?.roundTripTime ?? null;
+    const relayed = local && remote ? local.candidateType === "relay" || remote.candidateType === "relay" : null;
+    return {
+      connectionId: peer.connectionId,
+      userId: peer.userId,
+      name: peer.name,
+      state: peer.pc.connectionState,
+      establishmentMs: peer.connectedAt ? peer.connectedAt - peer.createdAt : null,
+      candidatePair: local && remote ? {
+        localType: local.candidateType,
+        remoteType: remote.candidateType,
+        protocol: pair.protocol || local.protocol || remote.protocol,
+        relayed,
+        direct: !relayed,
+      } : null,
+      rttMs: Number.isFinite(rttSeconds) ? rttSeconds * 1000 : null,
+      inbound: {
+        codec: codec?.mimeType || null,
+        bytesReceived: inbound?.bytesReceived ?? 0,
+        packetsReceived: inbound?.packetsReceived ?? 0,
+        packetsLost: inbound?.packetsLost ?? 0,
+        fractionLost: inbound?.fractionLost ?? 0,
+        jitterMs: inbound?.jitter !== undefined ? inbound.jitter * 1000 : null,
+        jitterBufferMs: jitterBufferSeconds !== null ? jitterBufferSeconds * 1000 : null,
+        concealedSamples: inbound?.concealedSamples ?? 0,
+        totalSamplesReceived: inbound?.totalSamplesReceived ?? 0,
+        audioLevel: inbound?.audioLevel ?? null,
+      },
+      outbound: {
+        bytesSent: outbound?.bytesSent ?? 0,
+        packetsSent: outbound?.packetsSent ?? 0,
+        retransmittedPacketsSent: outbound?.retransmittedPacketsSent ?? 0,
+      },
+      memory: memory(),
+      sampleDurationMs: Math.round((performance.now() - started) * 10) / 10,
+    };
+  }
+
   async function join() {
     if (!socket?.connected || !scope || state.joined || state.pending) return;
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) return update({ error: "Microphone access requires a secure HTTPS connection or localhost." });
@@ -352,6 +414,10 @@ export function createRoomVoice() {
     },
     togglePeerMute(userId) { const previous = volumes.get(userId); volumes.set(userId, { ...previous, muted: !previous?.muted }); applyAudio(); },
     switchMicrophone,
+    async getDiagnostics() {
+      const rows = await Promise.all([...peers.values()].filter(alive).map(peerDiagnostics));
+      return rows.filter(Boolean);
+    },
     retryPlayback() { for (const peer of peers.values()) if (peer.audio && peer.blocked) play(peer); },
   };
 }
