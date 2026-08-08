@@ -1,4 +1,17 @@
-const empty = { joined: false, pending: false, status: "Not in voice", error: "", peers: [], blocked: false, muted: false, deafened: false, devices: [], deviceId: "", switching: false };
+const pttKeys = ["KeyV", "KeyB", "KeyT", "KeyG"];
+const prefKey = "syncwatch-voice-preferences";
+const empty = { joined: false, pending: false, status: "Not in voice", error: "", peers: [], blocked: false, muted: false, deafened: false, devices: [], deviceId: "", switching: false, localSpeaking: false, pttEnabled: false, pttKey: "KeyV", pttHeld: false };
+function loadPreferences() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(prefKey) || "{}");
+    return {
+      muted: stored.muted === true,
+      deafened: stored.deafened === true,
+      pttEnabled: stored.pttEnabled === true,
+      pttKey: pttKeys.includes(stored.pttKey) ? stored.pttKey : "KeyV",
+    };
+  } catch { return { muted: false, deafened: false, pttEnabled: false, pttKey: "KeyV" }; }
+}
 const errors = {
   "already-owned": "Voice is already open in another tab. Leave voice there before joining here.",
   "voice-full": "Voice is full (6 accounts). Try again after someone leaves.",
@@ -17,7 +30,13 @@ export function createRoomVoice() {
   let attempt = 0;
   let sequence = -1;
   let deviceAttempt = 0;
-  let muted = false, deafened = false, deviceId = "";
+  const preferences = loadPreferences();
+  let muted = preferences.muted, deafened = preferences.deafened;
+  let pttEnabled = preferences.pttEnabled, pttKey = preferences.pttKey, pttHeld = false;
+  let localSpeaking = false;
+  let deviceId = "";
+  let analysis, speakingTimer, polling = false;
+  const localActivity = { aboveSince: 0, speaking: false };
   const volumes = new Map();
   let state = empty;
   const listeners = new Set();
@@ -31,17 +50,132 @@ export function createRoomVoice() {
   const request = (event, payload, connection = socket) => connection?.connected
     ? connection.timeout(5000).emitWithAck(event, payload).catch(() => null) : Promise.resolve(null);
 
+  function savePreferences() {
+    try { localStorage.setItem(prefKey, JSON.stringify({ muted, deafened, pttEnabled, pttKey })); } catch { /* Storage may be disabled. */ }
+  }
+  const transmitting = () => !muted && !deafened && (!pttEnabled || pttHeld);
+
   function refresh() {
     const rows = [...peers.values()].map((peer) => ({ name: peer.name, userId: peer.userId, connectionId: peer.connectionId, status: peer.status,
-      volume: volumes.get(peer.userId)?.volume ?? 1, locallyMuted: volumes.get(peer.userId)?.muted ?? false }));
+      speaking: peer.speaking === true, volume: volumes.get(peer.userId)?.volume ?? 1, locallyMuted: volumes.get(peer.userId)?.muted ?? false }));
     const status = rows.some((peer) => peer.status === "Failed") ? "Failed" :
       rows.some((peer) => peer.status === "Reconnecting") ? "Reconnecting" :
         rows.some((peer) => peer.status !== "Connected") ? "Connecting" : rows.length ? "Connected" : "Waiting for others";
-    update({ peers: rows, status, blocked: [...peers.values()].some((peer) => peer.blocked) });
+    update({ peers: rows, status, blocked: [...peers.values()].some((peer) => peer.blocked),
+      muted, deafened, pttEnabled, pttKey, pttHeld, localSpeaking });
+  }
+
+  function editableTarget(target) {
+    if (!(target instanceof Element)) return false;
+    return target.matches("input, textarea, select, [contenteditable='true'], [role='textbox']") ||
+      Boolean(target.closest("input, textarea, select, [contenteditable='true'], [role='textbox']"));
+  }
+
+  function stopAnalysis() {
+    clearInterval(speakingTimer);
+    speakingTimer = null;
+    polling = false;
+    localSpeaking = false;
+    localActivity.aboveSince = 0;
+    localActivity.speaking = false;
+    if (analysis) {
+      try { analysis.source.disconnect(); analysis.analyser.disconnect(); } catch { /* Already closed. */ }
+      analysis.context.close().catch(() => {});
+      analysis = null;
+    }
+  }
+
+  function startAnalysis(sourceStream) {
+    stopAnalysis();
+    const Context = window.AudioContext || window.webkitAudioContext;
+    if (!Context) return;
+    try {
+      const context = new Context();
+      const source = context.createMediaStreamSource(sourceStream);
+      const analyser = context.createAnalyser();
+      analyser.fftSize = 512;
+      analyser.smoothingTimeConstant = 0.3;
+      source.connect(analyser);
+      analysis = { context, source, analyser, samples: new Float32Array(analyser.fftSize) };
+      context.resume?.().catch(() => {});
+    } catch { analysis = null; }
+    speakingTimer = setInterval(pollSpeaking, 200);
+  }
+
+  async function pollSpeaking() {
+    if (polling || !state.joined) return;
+    polling = true;
+    try {
+      let changed = false;
+      const now = performance.now();
+      let nextLocal = false;
+      if (analysis && transmitting() && state.joined) {
+        analysis.analyser.getFloatTimeDomainData(analysis.samples);
+        let sum = 0;
+        for (const sample of analysis.samples) sum += sample * sample;
+        const rms = Math.sqrt(sum / analysis.samples.length);
+        if (rms >= 0.008) localActivity.aboveSince = now;
+        if (rms >= 0.008 || (localActivity.speaking && now - localActivity.aboveSince < 250 && rms > 0.003)) nextLocal = true;
+        localActivity.speaking = nextLocal;
+      }
+      if (nextLocal !== localSpeaking) { localSpeaking = nextLocal; changed = true; }
+      const active = [...peers.values()].filter(alive);
+      await Promise.all(active.map(async (peer) => {
+        let next = false;
+        if (!deafened && !volumes.get(peer.userId)?.muted && peer.status === "Connected" && peer.audio && !peer.audio.muted) {
+          try {
+            const report = await peer.pc.getStats();
+            const inbound = [...report.values()].find((entry) => entry.type === "inbound-rtp" && (entry.kind || entry.mediaType) === "audio");
+            const level = inbound?.audioLevel;
+            if (Number.isFinite(level)) {
+              if (level >= 0.006) peer.aboveAt = performance.now();
+              if (level >= 0.006 || (peer.speaking && performance.now() - (peer.aboveAt || 0) < 400 && level > 0.0015)) next = true;
+            }
+          } catch { next = false; }
+        }
+        if (!alive(peer)) return;
+        if (next !== Boolean(peer.speaking)) { peer.speaking = next; changed = true; }
+      }));
+      if (changed) refresh();
+    } finally { polling = false; }
+  }
+
+  function setPttHeld(held) {
+    const next = Boolean(held) && state.joined && pttEnabled && !muted && !deafened;
+    pttHeld = next;
+    if (!transmitting()) localSpeaking = false;
+    applyAudio();
+  }
+
+  function onPttKeyDown(event) {
+    if (!state.joined || !pttEnabled || event.code !== pttKey || event.repeat || editableTarget(event.target)) return;
+    if (!transmitting() && (muted || deafened)) return;
+    event.preventDefault();
+    setPttHeld(true);
+  }
+  function onPttKeyUp(event) {
+    if (event.code === pttKey && pttHeld) setPttHeld(false);
+  }
+  function stopPtt() { if (pttHeld) setPttHeld(false); }
+  function onVisibilityChange() { if (document.hidden) stopPtt(); }
+  function attachPtt() {
+    window.addEventListener("keydown", onPttKeyDown);
+    window.addEventListener("keyup", onPttKeyUp);
+    window.addEventListener("blur", stopPtt);
+    window.addEventListener("pagehide", stopPtt);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  }
+  function detachPtt() {
+    window.removeEventListener("keydown", onPttKeyDown);
+    window.removeEventListener("keyup", onPttKeyUp);
+    window.removeEventListener("blur", stopPtt);
+    window.removeEventListener("pagehide", stopPtt);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
   }
 
   function closePeer(peer) {
     peer.closed = true;
+    peer.speaking = false;
     clearTimeout(peer.timer);
     peer.queue.length = 0;
     peer.ice.length = 0;
@@ -57,6 +191,10 @@ export function createRoomVoice() {
   function leave(message = "Not in voice", error = "") {
     attempt++;
     deviceAttempt++;
+    detachPtt();
+    stopAnalysis();
+    pttHeld = false;
+    localSpeaking = false;
     const previous = connectionId;
     connectionId = null;
     sequence = -1;
@@ -66,17 +204,18 @@ export function createRoomVoice() {
     stream = null;
     if (previous && socket?.connected) request("voice-action", { ...scope, action: "leave", connectionId: previous });
     navigator.mediaDevices?.removeEventListener("devicechange", listDevices);
-    update({ ...empty, muted, deafened, deviceId, status: message, error });
+    update({ ...empty, muted, deafened, deviceId, pttEnabled, pttKey, pttHeld: false, localSpeaking: false, status: message, error });
   }
 
   function applyAudio() {
-    for (const track of stream?.getAudioTracks() || []) track.enabled = !muted && !deafened;
+    for (const track of stream?.getAudioTracks() || []) track.enabled = transmitting();
+    if (!transmitting()) localSpeaking = false;
     for (const peer of peers.values()) if (peer.audio) {
       const preference = volumes.get(peer.userId);
       peer.audio.muted = deafened || Boolean(preference?.muted);
       peer.audio.volume = preference?.volume ?? 1;
+      if (deafened || preference?.muted) peer.speaking = false;
     }
-    update({ muted, deafened });
     refresh();
   }
 
@@ -106,7 +245,7 @@ export function createRoomVoice() {
       replacement = await capture(id);
       const track = replacement.getAudioTracks()[0];
       if (!track) throw new Error("No audio track");
-      track.enabled = !muted && !deafened;
+      track.enabled = transmitting();
       if (token !== deviceAttempt || stream !== original) return;
       // Peers can arrive during replacement; rescan until every live sender uses the new track.
       while (true) {
@@ -145,6 +284,7 @@ export function createRoomVoice() {
   async function recover(peer) {
     if (!alive(peer) || peer.recovering) return;
     peer.recovering = true;
+    peer.speaking = false;
     peer.status = "Reconnecting";
     refresh();
     const result = await request("voice-action", { ...scope, action: "recover", connectionId, targetId: peer.connectionId, pairId: peer.pairId });
@@ -230,6 +370,7 @@ export function createRoomVoice() {
         recover(peer);
         return;
       } else peer.status = "Connecting";
+      if (transport !== "connected") peer.speaking = false;
       refresh();
     };
     arm(peer, 15000);
@@ -372,6 +513,8 @@ export function createRoomVoice() {
       if (!stream.getAudioTracks().length) throw new Error("No audio track");
       for (const track of stream.getTracks()) track.onended = () => leave("Not in voice", "Microphone disconnected. Check your device and join again.");
       applyAudio();
+      startAnalysis(stream);
+      attachPtt();
       navigator.mediaDevices.addEventListener("devicechange", listDevices);
       listDevices();
       update({ joined: true, pending: false, status: "Connecting" });
@@ -402,11 +545,35 @@ export function createRoomVoice() {
       socket.on("voice-peers", receivePeers);
       socket.on("voice-signal", receiveSignal);
       socket.on("voice-ended", ended);
-      update({ ...empty, muted, deafened, deviceId });
+      update({ ...empty, muted, deafened, deviceId, pttEnabled, pttKey, pttHeld: false, localSpeaking: false });
     },
     disconnect, leave: () => leave(), join,
-    toggleMute() { muted = !muted; applyAudio(); },
-    toggleDeafen() { deafened = !deafened; applyAudio(); },
+    toggleMute() {
+      muted = !muted;
+      if (muted) pttHeld = false;
+      savePreferences();
+      applyAudio();
+    },
+    toggleDeafen() {
+      deafened = !deafened;
+      if (deafened) pttHeld = false;
+      savePreferences();
+      applyAudio();
+    },
+    togglePtt() {
+      pttEnabled = !pttEnabled;
+      pttHeld = false;
+      savePreferences();
+      applyAudio();
+    },
+    setPttKey(code) {
+      if (!pttKeys.includes(code)) return;
+      pttKey = code;
+      pttHeld = false;
+      savePreferences();
+      applyAudio();
+    },
+    setPttHeld,
     setPeerVolume(userId, volume) {
       if (!Number.isFinite(volume) || volume < 0 || volume > 1) return;
       volumes.set(userId, { ...volumes.get(userId), volume });
