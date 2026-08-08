@@ -51,9 +51,10 @@ function Composer({ chat, userId, outgoing, connected }) {
       <div className="flex items-end gap-2">
         <textarea ref={input} rows={2} aria-label="Chat message" aria-describedby="chat-help" placeholder="Message the room…"
           className="min-w-0 flex-1 resize-none border border-accent-white/50 p-2" dir="auto" maxLength={4001}
-          value={text} readOnly={Boolean(pending)} onChange={(event) => {
+          value={text} readOnly={Boolean(pending)} onBlur={() => chat.setTyping(false)} onChange={(event) => {
             if (outgoing) chat.edit();
             setDraft(event.target.value);
+            chat.setTyping(Boolean(event.target.value.trim()));
           }} onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) submit(event);
           }} />
@@ -91,12 +92,17 @@ function Participants({ readiness, userId }) {
 }
 
 export function RoomChat({ chat, userId, readiness }) {
-  const { messages, connected, roomId, generation, outgoing, evictedThrough } = useSyncExternalStore(chat.subscribe, chat.getSnapshot);
+  const { messages, connected, roomId, generation, outgoing, evictedThrough, typing, readThrough } = useSyncExternalStore(chat.subscribe, chat.getSnapshot);
+  const writers = typing.filter(({ id }) => id !== userId);
+  const unread = readThrough === null ? 0 : messages.filter((item) =>
+    item.type === "text" && item.userId !== userId && item.sequence > readThrough).length;
+  const toggleLabel = unread ? `Toggle chat, ${unread} unread ${unread === 1 ? "message" : "messages"}` : "Toggle chat";
   const [open, setOpen] = useState(false);
   const [participants, setParticipants] = useState(false);
   const toggle = useRef(null);
   const panel = useRef(null);
   const log = useRef(null);
+  const end = useRef(null);
   const nearBottom = useRef(true);
 
   useLayoutEffect(() => {
@@ -104,10 +110,37 @@ export function RoomChat({ chat, userId, readiness }) {
   }, [open]);
 
   useLayoutEffect(() => {
+    nearBottom.current = true;
+  }, [roomId, generation]);
+
+  useLayoutEffect(() => {
     if (open && !participants && nearBottom.current) log.current.scrollTop = log.current.scrollHeight;
   }, [open, participants, messages]);
 
+  useLayoutEffect(() => {
+    if (!open || participants || !unread) return;
+    const marker = end.current;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.at(-1).isIntersecting && !document.hidden && !document.fullscreenElement) chat.markRead(messages.at(-1).sequence);
+    });
+    function observe() {
+      observer.takeRecords();
+      observer.disconnect();
+      observer.observe(marker);
+    }
+    observe();
+    document.addEventListener("visibilitychange", observe);
+    document.addEventListener("fullscreenchange", observe);
+    return () => {
+      observer.takeRecords();
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", observe);
+      document.removeEventListener("fullscreenchange", observe);
+    };
+  }, [open, participants, messages, unread, chat]);
+
   function close() {
+    chat.setTyping(false);
     setOpen(false);
     toggle.current.focus();
   }
@@ -122,29 +155,41 @@ export function RoomChat({ chat, userId, readiness }) {
 
   return (
     <>
-      <button type="button" className="room-toggle" ref={toggle} aria-label="Toggle chat" aria-controls="room-panel"
+      <button type="button" className="room-toggle" ref={toggle} aria-label={toggleLabel} aria-controls="room-panel"
         aria-expanded={open} onKeyDown={handleKeys} onClick={() => open ? close() : setOpen(true)}>
-        <MessageSquare size={14} /> Chat
+        <MessageSquare size={14} className={unread ? "max-sm:hidden" : undefined} /> Chat
+        {unread > 0 && <span className="tabular-nums text-accent-white">{unread > 99 ? "99+" : unread}</span>}
       </button>
       <aside className="room-panel" id="room-panel" ref={panel} tabIndex={-1} hidden={!open} aria-label="Room chat and participants"
         onKeyDown={handleKeys} onKeyUp={(event) => event.stopPropagation()}>
         <div className="room-views">
           <button type="button" aria-pressed={!participants} onClick={() => setParticipants(false)}><MessageSquare size={15} />Chat</button>
-          <button type="button" aria-pressed={participants} onClick={() => setParticipants(true)}>
+          <button type="button" aria-pressed={participants} onClick={() => { chat.setTyping(false); setParticipants(true); }}>
             <Users size={15} />Participants{readiness && ` (${readiness.participants.length})`}
           </button>
           <button type="button" className="ml-auto" aria-label="Close chat" onClick={close}><X size={18} /></button>
         </div>
-        <p className="px-3 pt-2 text-xs text-zinc-300" role="status">{connected ? "Connected" : "Disconnected · Waiting to rejoin"}</p>
+        <div className="flex gap-2 px-3 pt-2 text-xs text-zinc-300">
+          <p role="status">{connected ? "Connected" : "Disconnected · Waiting to rejoin"}</p>
+          <p role="status" aria-label="Typing indicator" className="flex min-w-0 gap-1 text-ice-blue">
+            {writers.length > 0 && <>
+              <bdi className="truncate">{writers[0].name}</bdi>
+              <span className="shrink-0">{writers.length === 1 ? "is typing…" : `+ ${writers.length - 1} typing…`}</span>
+            </>}
+          </p>
+        </div>
         {participants && <Participants readiness={readiness} userId={userId} />}
         <div hidden={participants} className="flex min-h-0 flex-1 flex-col">
-          <div className="room-scroll space-y-3" ref={log} role="log" aria-label="Chat messages" tabIndex={0}
+          <div className="room-scroll" ref={log} role="log" aria-label="Chat messages" tabIndex={0}
             onScroll={({ currentTarget }) => {
               nearBottom.current = currentTarget.scrollHeight - currentTarget.scrollTop - currentTarget.clientHeight <= 48;
             }}>
-            {evictedThrough > 0 && <p className="text-xs text-zinc-300">Older messages are no longer available.</p>}
-            {!messages.length && <p className="text-zinc-300">No messages yet.</p>}
-            {messages.map((message) => <ChatMessage key={message.id} message={message} own={message.userId === userId} />)}
+            <div className="space-y-3">
+              {evictedThrough > 0 && <p className="text-xs text-zinc-300">Older messages are no longer available.</p>}
+              {!messages.length && <p className="text-zinc-300">No messages yet.</p>}
+              {messages.map((message) => <ChatMessage key={message.id} message={message} own={message.userId === userId} />)}
+            </div>
+            <div ref={end} className="h-px" />
           </div>
           <Composer key={`${roomId}:${generation}`} chat={chat} userId={userId} outgoing={outgoing} connected={connected} />
         </div>

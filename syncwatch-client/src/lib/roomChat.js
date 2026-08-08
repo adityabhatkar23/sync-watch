@@ -1,6 +1,6 @@
 import { v4 as uuid } from "uuid";
 
-const emptyChat = { connected: false, messages: [], outgoing: null, highWater: -1, evictedThrough: 0 };
+const emptyChat = { connected: false, messages: [], outgoing: null, highWater: -1, evictedThrough: 0, readThrough: null, typing: [] };
 const retryWindow = 60000;
 
 function expiredAttempt(attempt) {
@@ -10,6 +10,8 @@ function expiredAttempt(attempt) {
 export function createRoomChat() {
   let socket;
   let retryTimer;
+  let typingTimer;
+  let nextTypingSignal = 0;
   let state = emptyChat;
   const listeners = new Set();
 
@@ -39,6 +41,7 @@ export function createRoomChat() {
       item.text === outgoing.text)) outgoing = null;
     if (outgoing && evictedThrough > outgoing.afterSequence) outgoing = expiredAttempt(outgoing);
     update({ ...state, messages, outgoing, evictedThrough, highWater: highWater ?? state.highWater,
+      readThrough: state.readThrough ?? highWater ?? null,
       connected: highWater !== undefined || state.connected });
   }
 
@@ -70,16 +73,46 @@ export function createRoomChat() {
     reconcile(entries, evictedThrough);
   }
 
+  function markRead(sequence) {
+    if (state.readThrough !== null && sequence > state.readThrough) update({ ...state, readThrough: sequence });
+  }
+
+  function receiveTyping(data) {
+    if (!currentRoom(data) || !Array.isArray(data.participants) || data.participants.length > 32 ||
+      !data.participants.every((item) => typeof item?.name === "string" && item.id != null)) return;
+    update({ ...state, typing: data.participants });
+  }
+
+  function setTyping(active) {
+    const { roomId, generation } = state;
+    if (!active) {
+      if (!typingTimer) return;
+      clearTimeout(typingTimer);
+      typingTimer = null;
+      nextTypingSignal = 0;
+    } else {
+      if (!state.connected || !socket?.connected) return;
+      clearTimeout(typingTimer);
+      typingTimer = setTimeout(() => setTyping(false), 2500);
+      const now = performance.now();
+      if (now < nextTypingSignal) return;
+      nextTypingSignal = now + 1500;
+    }
+    if (socket?.connected) socket.emit("chat-typing", { roomId, generation, active });
+  }
+
   function detach() {
+    setTyping(false);
     socket?.off("chat-message", receive);
     socket?.off("chat-history", receiveHistory);
+    socket?.off("room-typing", receiveTyping);
     socket = null;
   }
 
   function disconnect() {
     detach();
     const outgoing = state.outgoing && !state.outgoing.error ? { ...state.outgoing, error: "Delivery unconfirmed." } : state.outgoing;
-    update({ ...state, connected: false, outgoing });
+    update({ ...state, connected: false, outgoing, typing: [] });
   }
 
   function clear() {
@@ -93,7 +126,8 @@ export function createRoomChat() {
     socket = connection;
     socket.on("chat-message", receive);
     socket.on("chat-history", receiveHistory);
-    update({ ...previous, roomId, generation, connected: false });
+    socket.on("room-typing", receiveTyping);
+    update({ ...previous, roomId, generation, connected: false, typing: [] });
   }
 
   function send(text, userId) {
@@ -111,6 +145,7 @@ export function createRoomChat() {
     if (!outgoing) retryTimer = setTimeout(() => {
       if (state.outgoing?.clientId === clientId) update({ ...state, outgoing: expiredAttempt(state.outgoing) });
     }, retryWindow);
+    setTyping(false);
     update({ ...state, outgoing: attempt });
     socket.timeout(8000).emit("chat-send", { roomId, generation, clientId, text, afterSequence }, (error, response) => {
       if (state.outgoing !== attempt) return;
@@ -125,7 +160,7 @@ export function createRoomChat() {
   }
 
   return {
-    connect, disconnect, clear, send,
+    connect, disconnect, clear, send, markRead, setTyping,
     edit: () => update({ ...state, outgoing: null }),
     getSnapshot: () => state,
     subscribe(listener) {

@@ -2,7 +2,7 @@ const { generateRoomCode, isValidRoomId } = require("./roomCode");
 const { getPlaybackState } = require("./playback");
 const { registerMediaHandler, updateMediaMatches } = require("./mediaMatch");
 const { queueReadiness, registerReadinessHandler } = require("./readiness");
-const { notifyMembership, registerChatHandler, sendChatHistory } = require("./chat");
+const { notifyMembership, registerChatHandler, sendChatHistory, stopTyping } = require("./chat");
 const { serverNow } = require("./clock");
 const { randomUUID } = require("crypto");
 
@@ -21,6 +21,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
     room.media.delete(socket.id);
     socket.leave(roomId);
     if (socket.data.roomId === roomId) delete socket.data.roomId;
+    stopTyping(io, roomId, room, socket.id);
 
     const remaining = Object.entries(room.users);
     if (remaining.length === 0) {
@@ -82,6 +83,8 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
         users: { [socket.id]: userId },
         names: { [socket.id]: name },
         chat: { messages: [], bytes: 2, sequence: 0, evictedThrough: 0 },
+        typing: new Map(),
+        typingSignals: [],
         readinessSequence: 0,
         generation: randomUUID(),
         commandSequences: {},
