@@ -21,19 +21,21 @@ function queueReadiness(io, roomId, room) {
       if (priority.indexOf(status) > priority.indexOf(users.get(userId)?.status)) {
         users.set(userId, {
           id: userId, role: userId === room.hostUserId ? "host" : "viewer",
-          name: room.names[id], status,
+          name: room.names[id], connected: true, status,
           ...((status === "ready" || status === "warning") && { match: media.result }),
         });
       }
     }
     const participants = Array.from(users.values());
+    const reconnecting = Array.from(room.recovery, ([id, { name }]) => ({ id, name, role: "viewer", connected: false }));
     const { hostEpoch } = room.state;
-    const summary = JSON.stringify([hostEpoch, participants]);
+    const summary = JSON.stringify([hostEpoch, room.locked, participants, reconnecting]);
     if (room.lastReadiness === summary) return;
     room.lastReadiness = summary;
     const ready = participants.filter(({ status }) => status === "ready" || status === "warning").length;
     io?.to?.(roomId)?.emit?.("room-readiness", {
       roomId, generation: room.generation, hostEpoch, sequence: ++room.readinessSequence, ready, participants,
+      locked: room.locked, reconnecting,
     });
   }, 100);
 }

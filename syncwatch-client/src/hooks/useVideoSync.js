@@ -114,6 +114,11 @@ export const useVideoSync = () => {
       alert(message);
     }
 
+    function onRemoved(info) {
+      const current = roomChat.getSnapshot();
+      if (info?.roomId === activeRoomRef.current && info.generation === current.generation) onRoomError(info);
+    }
+
     socket.on("connect", onConnect);
     socket.on("disconnect", onDisconnect);
     socket.on("host-info", onHostInfo);
@@ -122,6 +127,7 @@ export const useVideoSync = () => {
     socket.on("room-joined", onRoomEstablished);
     socket.on("room-created", onRoomEstablished);
     socket.on("room-error", onRoomError);
+    socket.on("room-removed", onRemoved);
 
     return () => {
       roomChat.clear();
@@ -133,6 +139,7 @@ export const useVideoSync = () => {
       socket.off("room-joined", onRoomEstablished);
       socket.off("room-created", onRoomEstablished);
       socket.off("room-error", onRoomError);
+      socket.off("room-removed", onRemoved);
     };
   }, [receiveVideoSync, receiveHostInfo, resetPlayback, preparePlayback, startPlaybackSync, establishPlayback, socketRef, startClockSync, stopClockSync, roomChat]);
 

@@ -1,5 +1,5 @@
 import { memo, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Clock3, MessageSquare, Pencil, Reply, RotateCcw, Send, SmilePlus, Star, Trash2, User, Users, X } from "lucide-react";
+import { Clock3, Lock, LockOpen, MessageSquare, Pencil, Reply, RotateCcw, Send, SmilePlus, Star, Trash2, User, UserMinus, Users, X } from "lucide-react";
 import { matchLabels, readinessLabels } from "../lib/roomLabels";
 import { clock } from "../lib/movieTime";
 
@@ -241,19 +241,86 @@ function Composer({ chat, userId, outgoing, connected, input, replyTo, parent, m
   );
 }
 
-function Participants({ readiness, userId }) {
-  if (!readiness) return <p className="p-3 text-zinc-300">Waiting for room status…</p>;
+function ParticipantActions({ id, name, disabled, manage }) {
+  const [confirming, setConfirming] = useState(false);
+  const trigger = useRef(null);
+  const cancel = useRef(null);
+
+  useLayoutEffect(() => {
+    if (confirming) cancel.current.focus();
+  }, [confirming]);
+
+  function cancelRemoval() {
+    setConfirming(false);
+    trigger.current.focus({ preventScroll: true });
+  }
+
   return (
-    <ul className="room-scroll divide-y divide-accent-white/20" aria-label="Room participants" tabIndex={0}>
-      {readiness.participants.map(({ id, name, role, status, match }) => (
+    <div className="message-actions" onKeyDown={(event) => {
+      if (!confirming || event.key !== "Escape") return;
+      event.stopPropagation();
+      cancelRemoval();
+    }}>
+      <button type="button" aria-label={`Make ${name} host`} disabled={disabled || confirming}
+        onClick={() => manage("transfer", id)}><Star size={13} />Make host</button>
+      <button type="button" ref={trigger} aria-label={`Remove ${name}`} aria-expanded={confirming} disabled={disabled}
+        onClick={() => setConfirming(!confirming)}><UserMinus size={14} />Remove</button>
+      {confirming && <>
+        <p className="w-full">Remove <bdi>{name}</bdi> from all tabs? They can’t rejoin this room.</p>
+        <button type="button" aria-label={`Confirm removal of ${name}`} className="text-ice-blue" disabled={disabled}
+          onClick={() => {
+            setConfirming(false);
+            manage("remove", id);
+          }}>Confirm removal</button>
+        <button type="button" ref={cancel} onClick={cancelRemoval}>Cancel</button>
+      </>}
+    </div>
+  );
+}
+
+function Participants({ readiness, userId, chat, isHost, connected }) {
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState("");
+  const list = useRef(null);
+
+  if (!readiness) return <p className="p-3 text-zinc-300">Waiting for room status…</p>;
+  const { locked, hostEpoch, participants, reconnecting } = readiness;
+  const disabled = busy || !connected;
+
+  async function manage(action, id) {
+    if (action === "remove") list.current.focus({ preventScroll: true });
+    setBusy(true);
+    setFeedback("");
+    const error = await chat.manage(hostEpoch, action, id);
+    setBusy(false);
+    setFeedback(error || (action === "remove" ? "Participant removed." : ""));
+  }
+
+  return (
+    <>
+    <div className="message-actions mx-3 justify-between">
+      <span role="status" className="flex items-center gap-1">
+        {locked ? <Lock size={13} /> : <LockOpen size={13} />}{locked ? "Room locked" : "Room open"}
+      </span>
+      {isHost && <button type="button" className="text-ice-blue" disabled={disabled}
+        onClick={() => manage(locked ? "unlock" : "lock")}>{locked ? "Unlock room" : "Lock room"}</button>}
+    </div>
+    <p role="status" className="px-3 text-xs text-ice-blue empty:hidden">{feedback}</p>
+    <ul ref={list} className="room-scroll divide-y divide-accent-white/20" aria-label="Room participants" tabIndex={0}>
+      {[...participants, ...reconnecting].map(({ id, name, role, status, match, connected: online }) => (
         <li key={id} className="py-2">
           <MemberName name={name} role={role} own={id === userId} />
           {role === "viewer" && <span className="ml-1 inline-flex items-center gap-1 text-xs text-zinc-300"><User size={12} />Viewer</span>}
-          <p className="mt-1 text-xs text-ice-blue">{readinessLabels[status]}</p>
+          <p className="mt-1 text-xs text-zinc-300">{online ? "Connected" : "Disconnected"}
+            {status && <span className="text-ice-blue"> · {readinessLabels[status]}</span>}
+          </p>
           {matchLabels[match] && <p className="text-xs text-zinc-300">{matchLabels[match]}</p>}
+          {isHost && online && id !== userId && role === "viewer" &&
+            <ParticipantActions id={id} name={name} disabled={disabled} manage={manage} />}
         </li>
       ))}
     </ul>
+    </>
   );
 }
 
@@ -349,7 +416,8 @@ export function RoomChat({ chat, userId, readiness, isHost, movie }) {
             </>}
           </p>
         </div>
-        {participants && <Participants readiness={readiness} userId={userId} />}
+        {open && participants && <Participants key={`${generation}:${readiness?.hostEpoch}`} readiness={readiness}
+          userId={userId} chat={chat} isHost={isHost} connected={connected} />}
         <div hidden={participants} className="flex min-h-0 flex-1 flex-col">
           <div className="room-scroll" ref={log} role="log" aria-label="Chat messages" tabIndex={0}
             onScroll={({ currentTarget }) => {

@@ -172,6 +172,18 @@ export function createRoomChat() {
     update({ ...previous, roomId, generation, connected: false, typing: [] });
   }
 
+  async function manage(hostEpoch, action, targetId) {
+    if (!socket?.connected || !state.connected) return "Disconnected.";
+    const scope = membership;
+    const payload = { ...scope, hostEpoch, action, ...(targetId !== undefined && { targetId }) };
+    const response = await socket.timeout(8000).emitWithAck("room-action", payload).catch(() => null);
+    if (membership !== scope) return "Room connection changed.";
+    if (response?.ok) return "";
+    if (response?.error === "rate-limited") return "Too many actions. Try again shortly.";
+    if (response?.error === "invalid-target") return "Participant is no longer connected.";
+    return "Room action unconfirmed. Check the participant list.";
+  }
+
   async function act(messageId, changes) {
     if (!socket?.connected || !state.connected) return "Disconnected.";
     const scope = membership;
@@ -223,7 +235,7 @@ export function createRoomChat() {
   }
 
   return {
-    connect, disconnect, clear, send, markRead, setTyping, act,
+    connect, disconnect, clear, send, markRead, setTyping, act, manage,
     reply: (replyTo) => update({ ...state, replyTo }),
     edit: () => update({ ...state, replyTo: state.outgoing?.replyTo ?? null, outgoing: null }),
     getSnapshot: () => state,

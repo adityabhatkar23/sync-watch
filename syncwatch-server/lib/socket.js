@@ -30,7 +30,7 @@ function createSocketServer(server, { config, session, limits }) {
       }
       if (limits.limitSocketEvents(userId)) {
         const acknowledge = packet[packet.length - 1];
-        if ((packet[0] === "chat-send" || packet[0] === "chat-action") && typeof acknowledge === "function") {
+        if (["chat-send", "chat-action", "room-action"].includes(packet[0]) && typeof acknowledge === "function") {
           acknowledge({ ok: false, error: "rate-limited" });
         }
         return;
