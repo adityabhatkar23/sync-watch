@@ -1,4 +1,4 @@
-const empty = { joined: false, pending: false, status: "Not in voice", error: "", peers: [], blocked: false };
+const empty = { joined: false, pending: false, status: "Not in voice", error: "", peers: [], blocked: false, muted: false, deafened: false, devices: [], deviceId: "", switching: false };
 const errors = {
   "already-owned": "Voice is already open in another tab. Leave voice there before joining here.",
   "voice-full": "Voice is full (6 accounts). Try again after someone leaves.",
@@ -16,6 +16,9 @@ export function createRoomVoice() {
   let socket, scope, connectionId, stream;
   let attempt = 0;
   let sequence = -1;
+  let deviceAttempt = 0;
+  let muted = false, deafened = false, deviceId = "";
+  const volumes = new Map();
   let state = empty;
   const listeners = new Set();
   const peers = new Map();
@@ -29,7 +32,8 @@ export function createRoomVoice() {
     ? connection.timeout(5000).emitWithAck(event, payload).catch(() => null) : Promise.resolve(null);
 
   function refresh() {
-    const rows = [...peers.values()].map((peer) => ({ name: peer.name, userId: peer.userId, connectionId: peer.connectionId, status: peer.status }));
+    const rows = [...peers.values()].map((peer) => ({ name: peer.name, userId: peer.userId, connectionId: peer.connectionId, status: peer.status,
+      volume: volumes.get(peer.userId)?.volume ?? 1, locallyMuted: volumes.get(peer.userId)?.muted ?? false }));
     const status = rows.some((peer) => peer.status === "Failed") ? "Failed" :
       rows.some((peer) => peer.status === "Reconnecting") ? "Reconnecting" :
         rows.some((peer) => peer.status !== "Connected") ? "Connecting" : rows.length ? "Connected" : "Waiting for others";
@@ -52,6 +56,7 @@ export function createRoomVoice() {
 
   function leave(message = "Not in voice", error = "") {
     attempt++;
+    deviceAttempt++;
     const previous = connectionId;
     connectionId = null;
     sequence = -1;
@@ -60,7 +65,81 @@ export function createRoomVoice() {
     stream?.getTracks().forEach((track) => { track.onended = null; track.stop(); });
     stream = null;
     if (previous && socket?.connected) request("voice-action", { ...scope, action: "leave", connectionId: previous });
-    update({ ...empty, status: message, error });
+    navigator.mediaDevices?.removeEventListener("devicechange", listDevices);
+    update({ ...empty, muted, deafened, deviceId, status: message, error });
+  }
+
+  function applyAudio() {
+    for (const track of stream?.getAudioTracks() || []) track.enabled = !muted && !deafened;
+    for (const peer of peers.values()) if (peer.audio) {
+      const preference = volumes.get(peer.userId);
+      peer.audio.muted = deafened || Boolean(preference?.muted);
+      peer.audio.volume = preference?.volume ?? 1;
+    }
+    update({ muted, deafened });
+    refresh();
+  }
+
+  async function listDevices() {
+    const token = attempt;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      if (token === attempt && stream) update({ devices: devices.filter((device) => device.kind === "audioinput") });
+    } catch { if (token === attempt && stream) update({ error: "Could not list microphones. Check browser device permissions." }); }
+  }
+
+  function capture(id) {
+    const supported = navigator.mediaDevices.getSupportedConstraints?.() || {};
+    const audio = {};
+    for (const key of ["echoCancellation", "noiseSuppression", "autoGainControl"]) if (supported[key]) audio[key] = true;
+    if (id) audio.deviceId = { exact: id };
+    return navigator.mediaDevices.getUserMedia({ audio, video: false });
+  }
+
+  async function switchMicrophone(id) {
+    if (!stream || state.switching || typeof id !== "string") return;
+    const token = ++deviceAttempt, original = stream;
+    let replacement;
+    const replaced = [];
+    update({ switching: true, error: "" });
+    try {
+      replacement = await capture(id);
+      const track = replacement.getAudioTracks()[0];
+      if (!track) throw new Error("No audio track");
+      track.enabled = !muted && !deafened;
+      if (token !== deviceAttempt || stream !== original) return;
+      // Peers can arrive during replacement; rescan until every live sender uses the new track.
+      while (true) {
+        const senders = [...peers.values()].filter(alive).flatMap((peer) => peer.pc.getSenders())
+          .filter((sender) => original.getAudioTracks().includes(sender.track) && !replaced.includes(sender));
+        if (!senders.length) break;
+        for (const sender of senders) {
+          await sender.replaceTrack(track);
+          replaced.push(sender);
+          if (token !== deviceAttempt || stream !== original) return;
+        }
+      }
+      stream = replacement;
+      replacement = null;
+      deviceId = id;
+      for (const old of original.getTracks()) { old.onended = null; old.stop(); }
+      track.onended = () => leave("Not in voice", "Microphone disconnected. Check your device and join again.");
+      applyAudio();
+      update({ deviceId });
+    } catch (error) {
+      const old = original.getAudioTracks()[0];
+      const rollback = await Promise.allSettled(replaced.map((sender) => sender.replaceTrack(old)));
+      if (token === deviceAttempt) {
+        if (rollback.some((result) => result.status === "rejected")) {
+          // Recreate inconsistent transports while retaining the working microphone.
+          for (const peer of peers.values()) recover(peer);
+        }
+        update({ error: error?.name && error.name !== "Error" ? captureError(error) : "Could not switch microphone. The previous microphone is still selected." });
+      }
+    } finally {
+      replacement?.getTracks().forEach((track) => track.stop());
+      if (token === deviceAttempt) update({ switching: false });
+    }
   }
 
   async function recover(peer) {
@@ -133,6 +212,7 @@ export function createRoomVoice() {
       audio.setAttribute("aria-label", `Voice audio from ${peer.name}`);
       audio.srcObject = new MediaStream([track]);
       peer.audio = audio;
+      applyAudio();
       document.body.append(audio);
       play(peer);
     };
@@ -224,11 +304,14 @@ export function createRoomVoice() {
     connectionId = result.connectionId;
     update({ status: "Waiting for microphone" });
     try {
-      const captured = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      const captured = await capture(deviceId);
       if (token !== attempt) { captured.getTracks().forEach((track) => track.stop()); return; }
       stream = captured;
       if (!stream.getAudioTracks().length) throw new Error("No audio track");
       for (const track of stream.getTracks()) track.onended = () => leave("Not in voice", "Microphone disconnected. Check your device and join again.");
+      applyAudio();
+      navigator.mediaDevices.addEventListener("devicechange", listDevices);
+      listDevices();
       update({ joined: true, pending: false, status: "Connecting" });
       const ready = await request("voice-action", { ...membership, action: "ready", connectionId });
       if (token !== attempt) return;
@@ -257,9 +340,18 @@ export function createRoomVoice() {
       socket.on("voice-peers", receivePeers);
       socket.on("voice-signal", receiveSignal);
       socket.on("voice-ended", ended);
-      update(empty);
+      update({ ...empty, muted, deafened, deviceId });
     },
     disconnect, leave: () => leave(), join,
+    toggleMute() { muted = !muted; applyAudio(); },
+    toggleDeafen() { deafened = !deafened; applyAudio(); },
+    setPeerVolume(userId, volume) {
+      if (!Number.isFinite(volume) || volume < 0 || volume > 1) return;
+      volumes.set(userId, { ...volumes.get(userId), volume });
+      applyAudio();
+    },
+    togglePeerMute(userId) { const previous = volumes.get(userId); volumes.set(userId, { ...previous, muted: !previous?.muted }); applyAudio(); },
+    switchMicrophone,
     retryPlayback() { for (const peer of peers.values()) if (peer.audio && peer.blocked) play(peer); },
   };
 }
