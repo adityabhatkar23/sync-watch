@@ -12,7 +12,7 @@ import { Maximize } from "lucide-react";
 
 const customControls = Boolean(window.PointerEvent && Element.prototype.setPointerCapture && HTMLMediaElement.prototype.play);
 
-export const VideoPlayer = ({ videoRef, roomId, roomChat, user, isHost, mediaSession, readiness, resumeHost, playbackError, onLeave, onEvent, onReady }) => {
+export const VideoPlayer = ({ videoRef, roomId, roomChat, roomVoice, user, isHost, mediaSession, readiness, resumeHost, playbackError, onLeave, onEvent, onReady }) => {
   const media = useMediaTracks(videoRef, onReady);
   const status = useMediaReadiness(videoRef, media, playbackError);
   const { result: match, movie } = useMediaMatch(mediaSession, media.file, media.duration, status, media.preferences);
@@ -99,7 +99,7 @@ export const VideoPlayer = ({ videoRef, roomId, roomChat, user, isHost, mediaSes
           }}><Maximize size={18} /></button>
       )}
       </div>
-      <RoomChat chat={roomChat} userId={user.id} readiness={readiness} isHost={isHost} movie={movieContext} />
+      <RoomChat chat={roomChat} voice={roomVoice} userId={user.id} readiness={readiness} isHost={isHost} movie={movieContext} />
       </div>
       {!showCustomControls && media.loading && <p role="status" className="text-ice-blue text-sm mt-3">{media.loading}</p>}
       {!showCustomControls && (media.error || subtitles.error) && <p role="alert" className="text-red-400 text-sm mt-3">{media.error || subtitles.error}</p>}

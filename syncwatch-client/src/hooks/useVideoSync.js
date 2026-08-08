@@ -3,6 +3,7 @@ import { useSocketConnection } from "./useSocketConnection";
 import { usePlaybackSync } from "./usePlaybackSync";
 import { useSocketClock } from "./useSocketClock";
 import { createRoomChat } from "../lib/roomChat";
+import { createRoomVoice } from "../lib/roomVoice";
 
 export function savedRoom() {
   const room = new URLSearchParams(window.location.search).get("room");
@@ -22,6 +23,7 @@ export const useVideoSync = () => {
   const { startClockSync, stopClockSync, clientNow, serverNow, estimateRef } = useSocketClock(socketRef);
   const activeRoomRef = useRef("");
   const [roomChat] = useState(createRoomChat);
+  const [roomVoice] = useState(createRoomVoice);
 
   const [roomId, setRoomId] = useState(savedRoom);
 
@@ -56,6 +58,7 @@ export const useVideoSync = () => {
     }
 
     function onDisconnect() {
+      roomVoice.disconnect();
       roomChat.disconnect();
       stopClockSync();
       resetPlayback();
@@ -86,6 +89,7 @@ export const useVideoSync = () => {
       const { roomId, generation, hostEpoch } = info;
       if (generation && Number.isSafeInteger(hostEpoch)) {
         roomChat.connect(socket, info);
+        roomVoice.connect(socket, info);
         setMediaRoom({ session: { socket, roomId, generation, hostEpoch, nextRevision: () => ++mediaRevision.current } });
       }
       startClockSync();
@@ -130,6 +134,7 @@ export const useVideoSync = () => {
     socket.on("room-removed", onRemoved);
 
     return () => {
+      roomVoice.disconnect();
       roomChat.clear();
       socket.off("connect", onConnect);
       socket.off("disconnect", onDisconnect);
@@ -141,9 +146,10 @@ export const useVideoSync = () => {
       socket.off("room-error", onRoomError);
       socket.off("room-removed", onRemoved);
     };
-  }, [receiveVideoSync, receiveHostInfo, resetPlayback, preparePlayback, startPlaybackSync, establishPlayback, socketRef, startClockSync, stopClockSync, roomChat]);
+  }, [receiveVideoSync, receiveHostInfo, resetPlayback, preparePlayback, startPlaybackSync, establishPlayback, socketRef, startClockSync, stopClockSync, roomChat, roomVoice]);
 
   const createRoom = () => {
+    roomVoice.disconnect();
     setMediaRoom(null);
     stopClockSync();
     preparePlayback();
@@ -158,15 +164,17 @@ export const useVideoSync = () => {
       return;
     }
 
+    roomVoice.disconnect();
     setMediaRoom(null);
     stopClockSync();
     preparePlayback(id.trim());
     socket.emit("join-room", {
       roomId: id.trim(),
     });
-  }, [socketRef, preparePlayback, stopClockSync]);
+  }, [socketRef, preparePlayback, stopClockSync, roomVoice]);
 
   const leaveRoom = () => {
+    roomVoice.disconnect();
     const socket = socketRef.current;
 
     socket.emit("leave-room", { roomId });
@@ -195,6 +203,7 @@ export const useVideoSync = () => {
     setRoomId,
     joined,
     roomChat,
+    roomVoice,
     isHost,
     mediaSession: mediaRoom?.session,
     readiness: mediaRoom?.readiness,

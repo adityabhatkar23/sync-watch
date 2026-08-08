@@ -6,6 +6,7 @@ const { notifyMembership, registerChatHandler, sendChatHistory, stopTyping } = r
 const { serverNow } = require("./clock");
 const { createRateLimit } = require("./rateLimit");
 const { randomUUID } = require("crypto");
+const { registerVoiceHandlers, leaveVoice } = require("./voice");
 
 const maxAccounts = 32;
 const maxTabsPerAccount = 4;
@@ -46,6 +47,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
     if (!room || room.users[socket.id] !== userId) return;
 
     const name = room.names[socket.id];
+    leaveVoice(io, roomId, room, socket.id);
     delete room.users[socket.id];
     delete room.names[socket.id];
     delete room.commandSequences[socket.id];
@@ -104,6 +106,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
     registerMediaHandler(socket, rooms, io);
     registerReadinessHandler(socket, rooms, io);
     registerChatHandler(socket, rooms, io);
+    registerVoiceHandlers(socket, rooms, io);
 
     socket.on("room-action", (...args) => {
       const acknowledge = args.pop();

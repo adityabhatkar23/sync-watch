@@ -1,5 +1,5 @@
 import { memo, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Clock3, Lock, LockOpen, MessageSquare, Pencil, Reply, RotateCcw, Send, SmilePlus, Star, Trash2, User, UserMinus, Users, X } from "lucide-react";
+import { Clock3, Lock, LockOpen, MessageSquare, Mic, Pencil, Reply, RotateCcw, Send, SmilePlus, Star, Trash2, User, UserMinus, Users, X } from "lucide-react";
 import { matchLabels, readinessLabels } from "../lib/roomLabels";
 import { clock } from "../lib/movieTime";
 
@@ -324,7 +324,28 @@ function Participants({ readiness, userId, chat, isHost, connected }) {
   );
 }
 
-export function RoomChat({ chat, userId, readiness, isHost, movie }) {
+function VoiceControls({ voice, connected }) {
+  const state = useSyncExternalStore(voice.subscribe, voice.getSnapshot);
+  return <div className="mx-3 mt-2 border-b border-accent-white/30 pb-2 text-xs">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <span className="inline-flex items-center gap-1 font-semibold text-ice-blue"><Mic size={14} />VOICE{state.joined && ` · ${state.peers.length + 1}/6`}</span>
+      <button type="button" className="min-h-8 px-2 font-semibold text-ice-blue enabled:hover:bg-deep-navy disabled:opacity-50"
+        disabled={!connected && !state.joined && !state.pending} onClick={state.joined || state.pending ? voice.leave : voice.join}>
+        {state.joined ? "Leave voice" : state.pending ? "Cancel voice join" : "Join voice"}
+      </button>
+    </div>
+    <p role="status" aria-label="Voice status" className="text-zinc-300">{state.status}{state.joined && " · Microphone on"}</p>
+    {state.peers.length > 0 && <ul aria-label="Voice connections" className="mt-1 max-h-24 overflow-y-auto text-zinc-300">
+      {state.peers.map((peer) => <li key={peer.connectionId} className="flex justify-between gap-2">
+        <bdi className="min-w-0 truncate">{peer.name}</bdi><span>{peer.status}</span>
+      </li>)}
+    </ul>}
+    {state.error && <p role="alert" className="mt-1 text-red-300">{state.error}</p>}
+    {state.blocked && <button type="button" className="mt-1 min-h-8 text-ice-blue" onClick={voice.retryPlayback}>Enable voice audio</button>}
+  </div>;
+}
+
+export function RoomChat({ chat, voice, userId, readiness, isHost, movie }) {
   const state = useSyncExternalStore(chat.subscribe, chat.getSnapshot);
   const { messages, connected, roomId, generation, outgoing, evictedThrough, typing, readThrough } = state;
   const byId = new Map(messages.map((message) => [message.id, message]));
@@ -407,6 +428,7 @@ export function RoomChat({ chat, userId, readiness, isHost, movie }) {
           </button>
           <button type="button" className="ml-auto" aria-label="Close chat" onClick={close}><X size={18} /></button>
         </div>
+        <VoiceControls voice={voice} connected={connected} />
         <div className="flex gap-2 px-3 pt-2 text-xs text-zinc-300">
           <p role="status">{connected ? "Connected" : "Disconnected · Waiting to rejoin"}</p>
           <p role="status" aria-label="Typing indicator" className="flex min-w-0 gap-1 text-ice-blue">
