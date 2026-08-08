@@ -1,13 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createThumbnails } from "../lib/timelineThumbnails";
-
-function clock(seconds) {
-  if (!Number.isFinite(seconds)) return "--:--";
-  const value = Math.max(0, Math.floor(seconds));
-  const hours = Math.floor(value / 3600);
-  const minutes = String(Math.floor(value / 60) % 60).padStart(2, "0");
-  return `${hours ? `${hours}:` : ""}${minutes}:${String(value % 60).padStart(2, "0")}`;
-}
+import { clock } from "../lib/movieTime";
 
 export function PlaybackTimeline({ videoRef, file, enabled, seek, onScrub }) {
   const [time, setTime] = useState(0);

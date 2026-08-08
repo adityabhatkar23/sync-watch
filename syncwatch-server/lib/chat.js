@@ -1,5 +1,7 @@
 const { createHash, randomUUID } = require("crypto");
 const { isValidRoomId } = require("./roomCode");
+const { matchesMovieTime } = require("./mediaMatch");
+const { publishPlayback } = require("./playback");
 
 const maxMessages = 200;
 const maxRoomBytes = 1024 * 1024;
@@ -105,6 +107,18 @@ function registerChatHandler(socket, rooms, io) {
     const userId = socket.user.id;
     const { chat } = room;
     if (limitedAction(chat, userId)) return reject("rate-limited");
+    if (action === "seek") {
+      if (Object.keys(payload).length !== 7 || !validReference(messageId) || !validReference(payload.mediaId) ||
+        !Number.isSafeInteger(payload.hostEpoch) || !Number.isSafeInteger(payload.revision)) return reject("invalid-action");
+      if (userId !== room.hostUserId) return reject("not-host");
+      const target = chat.messages.find((item) => item.id === messageId);
+      if (!target?.movieTime || target.deleted || target.movieTime.mediaId !== payload.mediaId ||
+        !matchesMovieTime(room, socket.id, payload, target.movieTime.seconds)) return reject("unavailable");
+      publishPlayback(io, roomId, room, socket.id, {
+        type: "seek", currentTime: target.movieTime.seconds, sequence: room.commandSequences[socket.id] || 0,
+      });
+      return acknowledge({ ok: true });
+    }
     if (!validReference(messageId) || !["react", "edit", "delete"].includes(action) ||
       Object.keys(payload).length !== (action === "delete" ? 5 : 6)) return reject("invalid-action");
     if (action === "react") {
@@ -136,6 +150,7 @@ function registerChatHandler(socket, rooms, io) {
         message.text = "";
         message.reactions = {};
         delete message.replyTo;
+        delete message.movieTime;
         delete message.edited;
       }
     }
@@ -154,8 +169,8 @@ function registerChatHandler(socket, rooms, io) {
     const reject = (error) => acknowledge({ ok: false, error });
     const [payload] = args;
     if (args.length !== 1 || !payload || typeof payload !== "object" || Array.isArray(payload) ||
-      Object.keys(payload).length !== 4 + Number(Object.hasOwn(payload, "afterSequence")) + Number(Object.hasOwn(payload, "replyTo"))) return reject("invalid-message");
-    const { roomId, generation, clientId, text, afterSequence, replyTo } = payload;
+      Object.keys(payload).some((key) => !["roomId", "generation", "clientId", "text", "afterSequence", "replyTo", "movieTime"].includes(key))) return reject("invalid-message");
+    const { roomId, generation, clientId, text, afterSequence, replyTo, movieTime } = payload;
     const room = memberRoom(roomId, generation);
     if (!room) return reject("wrong-room");
     const userId = socket.user.id;
@@ -165,9 +180,13 @@ function registerChatHandler(socket, rooms, io) {
     const chat = room.chat;
     if (afterSequence !== undefined && (!Number.isSafeInteger(afterSequence) || afterSequence < 0 ||
       afterSequence > chat.sequence)) return reject("invalid-message");
+    if (movieTime !== undefined && (!movieTime || typeof movieTime !== "object" || Array.isArray(movieTime) ||
+      Object.keys(movieTime).length !== 4 || !validReference(movieTime.mediaId) || !Number.isSafeInteger(movieTime.seconds) ||
+      movieTime.seconds < 0 || !Number.isSafeInteger(movieTime.revision) || !Number.isSafeInteger(movieTime.hostEpoch))) return reject("invalid-message");
+    const attachment = movieTime && { mediaId: movieTime.mediaId, seconds: movieTime.seconds };
     if (jsonBytes(payload) > maxPayloadBytes) return reject("invalid-message");
     stopTyping(io, roomId, room, socket.id);
-    const fingerprint = createHash("sha256").update(JSON.stringify([text, replyTo])).digest();
+    const fingerprint = createHash("sha256").update(JSON.stringify([text, replyTo, attachment])).digest();
     const previous = chat.messages.find((message) => message.userId === userId && message.clientId === clientId);
     if (previous) {
       if (!chat.fingerprints.get(previous.id).equals(fingerprint)) return reject("id-conflict");
@@ -175,13 +194,14 @@ function registerChatHandler(socket, rooms, io) {
     }
     if (afterSequence < chat.evictedThrough) return reject("retry-expired");
     if (replyTo && !chat.messages.some((item) => item.id === replyTo && !item.deleted)) return reject("unavailable");
+    if (movieTime && !matchesMovieTime(room, socket.id, movieTime, movieTime.seconds)) return reject("movie-unavailable");
 
     const windowStart = Date.now() - 10000;
     const recent = chat.messages.filter((message) => message.timestamp > windowStart);
     if (recent.length >= 40 || recent.filter((message) => message.userId === userId).length >= 5) return reject("rate-limited");
 
     const message = { ...chatEvent(roomId, room, userId, room.names[socket.id], "text"), clientId, text,
-      version: 0, deleted: false, reactions: {}, ...(replyTo && { replyTo }) };
+      version: 0, deleted: false, reactions: {}, ...(replyTo && { replyTo }), ...(attachment && { movieTime: attachment }) };
     const bytes = jsonBytes(message);
     if (bytes > maxMessageBytes) return reject("invalid-message");
     chat.sequence = message.sequence;

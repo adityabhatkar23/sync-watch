@@ -54,6 +54,7 @@
 .message-actions button {
   @apply inline-flex min-h-7 min-w-7 items-center justify-center gap-1 px-1 enabled:hover:bg-deep-navy enabled:hover:text-ice-blue aria-expanded:text-ice-blue aria-pressed:bg-deep-navy aria-pressed:text-ice-blue;
 }
+.movie-time { @apply font-jetbrains tabular-nums text-ice-blue underline-offset-2 hover:underline disabled:no-underline disabled:text-zinc-300; }
 @media (pointer: coarse) {
   .message-actions button { @apply min-h-9 min-w-9; }
 }

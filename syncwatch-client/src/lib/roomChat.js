@@ -178,19 +178,21 @@ export function createRoomChat() {
     const response = await socket.timeout(8000).emitWithAck("chat-action", { ...scope, messageId, ...changes }).catch(() => null);
     if (membership !== scope) return "Room connection changed.";
     if (response?.ok) {
-      receiveUpdate(response.message);
+      if (response.message) receiveUpdate(response.message);
       return "";
     }
     if (response?.error === "rate-limited") return "Too many actions. Try again shortly.";
+    if (changes.action === "seek") return "Movie time unavailable.";
     if (response?.error === "stale-version") return "Message changed. Reopen it to try again.";
     if (response?.error === "size-limit" || response?.error === "reaction-limit") return "Message limit reached.";
     return "Could not update this message.";
   }
 
-  function send(text, userId) {
+  function send(text, userId, movieTime) {
     const { roomId, generation, outgoing } = state;
     if (!socket?.connected || !state.connected || !text.trim() || [...text].length > 2000) return false;
     if (outgoing && (!outgoing.error || outgoing.expired || outgoing.text !== text || outgoing.userId !== userId)) return false;
+    if (outgoing && (outgoing.movieTime?.mediaId !== movieTime?.mediaId || outgoing.movieTime?.seconds !== movieTime?.seconds)) return false;
     if (outgoing && Date.now() >= outgoing.expiresAt) {
       update({ ...state, outgoing: expiredAttempt(outgoing) });
       return false;
@@ -199,18 +201,20 @@ export function createRoomChat() {
     const afterSequence = outgoing?.afterSequence ?? Math.max(state.highWater, state.messages.at(-1)?.sequence ?? 0);
     const expiresAt = outgoing?.expiresAt ?? Date.now() + retryWindow;
     const replyTo = outgoing ? outgoing.replyTo : state.replyTo;
-    const attempt = { userId, text, clientId, afterSequence, expiresAt, replyTo };
+    const attempt = { userId, text, clientId, afterSequence, expiresAt, replyTo, movieTime };
     if (!outgoing) retryTimer = setTimeout(() => {
       if (state.outgoing?.clientId === clientId) update({ ...state, outgoing: expiredAttempt(state.outgoing) });
     }, retryWindow);
     setTyping(false);
     update({ ...state, outgoing: attempt, replyTo: null });
-    socket.timeout(8000).emit("chat-send", { roomId, generation, clientId, text, afterSequence, ...(replyTo && { replyTo }) }, (error, response) => {
+    const payload = { roomId, generation, clientId, text, afterSequence, ...(replyTo && { replyTo }), ...(movieTime && { movieTime }) };
+    socket.timeout(8000).emit("chat-send", payload, (error, response) => {
       if (state.outgoing !== attempt) return;
       if (!error && response?.ok) receive({ ...response.message, evictedThrough: response.evictedThrough });
       if (state.outgoing !== attempt) return;
       if (response?.error === "retry-expired") return update({ ...state, outgoing: expiredAttempt(attempt) });
-      const reason = response?.error === "unavailable" ? "Reply target unavailable." :
+      const reason = response?.error === "movie-unavailable" ? "Movie time unavailable." :
+        response?.error === "unavailable" ? "Reply target unavailable." :
         response?.error === "rate-limited" ? "Too many messages. Wait a few seconds." :
         error ? "Delivery unconfirmed." : "Message not sent.";
       update({ ...state, outgoing: { ...attempt, error: reason } });

@@ -53,13 +53,16 @@ export function useMediaMatch(session, file, duration, status, preferences) {
         data.revision !== revision || !Number.isSafeInteger(data.sequence) || data.sequence <= sequence) return;
       sequence = data.sequence;
       clearTimeout(timer);
-      setMatch({ session, file, seconds, result: data.result });
+      const movie = data.mediaId && (data.result === "match" || data.result === "reference") &&
+        Number.isSafeInteger(data.timeLimit) && data.timeLimit > 0 && data.timeLimit <= seconds
+        ? { mediaId: data.mediaId, revision, hostEpoch, timeLimit: data.timeLimit } : null;
+      setMatch({ session, file, id, seconds, result: data.result, movie });
     }
     async function send() {
       const sample = id ? await roomSample(id, generation).catch(() => null) : null;
       if (cancelled || !socket.connected) return;
       nextSend.current = performance.now() + 125;
-      timer = setTimeout(() => setMatch({ session, file, seconds, result: "unavailable" }), 5000);
+      timer = setTimeout(() => setMatch({ session, file, id, seconds, result: "unavailable" }), 5000);
       socket.emit("media-sample", {
         roomId, generation, hostEpoch, revision,
         ...(sample ? { sample, duration: seconds } : { sample: id === undefined ? "checking" : "unavailable" }),
@@ -80,7 +83,8 @@ export function useMediaMatch(session, file, duration, status, preferences) {
     };
   }, [session, file, id, seconds]);
 
-  if (!file) return "no-file";
-  if (!session || id === null) return "unavailable";
-  return match?.session === session && match.file === file && match.seconds === seconds ? match.result : "checking";
+  if (!file) return { result: "no-file" };
+  if (!session || id === null) return { result: "unavailable" };
+  if (match?.session !== session || match.file !== file || match.id !== id || match.seconds !== seconds) return { result: "checking" };
+  return { result: match.result, movie: status === "ready" ? match.movie : null };
 }

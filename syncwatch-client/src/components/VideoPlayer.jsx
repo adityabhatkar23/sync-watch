@@ -2,6 +2,7 @@ import Navbar from "./NavBar";
 import { PlayerControls } from "./PlayerControls";
 import { RoomChat } from "./RoomChat";
 import { matchLabels, readinessLabels } from "../lib/roomLabels";
+import { moviePosition } from "../lib/movieTime";
 import { useSubtitles } from "../hooks/useSubtitles";
 import { useMediaTracks } from "../hooks/useMediaTracks";
 import { useMediaMatch } from "../hooks/useMediaMatch";
@@ -14,7 +15,11 @@ const customControls = Boolean(window.PointerEvent && Element.prototype.setPoint
 export const VideoPlayer = ({ videoRef, roomId, roomChat, user, isHost, mediaSession, readiness, resumeHost, playbackError, onLeave, onEvent, onReady }) => {
   const media = useMediaTracks(videoRef, onReady);
   const status = useMediaReadiness(videoRef, media, playbackError);
-  const match = useMediaMatch(mediaSession, media.file, media.duration, status, media.preferences);
+  const { result: match, movie } = useMediaMatch(mediaSession, media.file, media.duration, status, media.preferences);
+  const movieContext = movie && {
+    ...movie,
+    position: (target) => moviePosition(movie, videoRef.current, media.isCurrent, target),
+  };
   const subtitles = useSubtitles(videoRef, media.file, media.preferences);
   const playerRef = useRef(null);
   const showCustomControls = customControls && Boolean(media.file);
@@ -94,7 +99,7 @@ export const VideoPlayer = ({ videoRef, roomId, roomChat, user, isHost, mediaSes
           }}><Maximize size={18} /></button>
       )}
       </div>
-      <RoomChat chat={roomChat} userId={user.id} readiness={readiness} />
+      <RoomChat chat={roomChat} userId={user.id} readiness={readiness} isHost={isHost} movie={movieContext} />
       </div>
       {!showCustomControls && media.loading && <p role="status" className="text-ice-blue text-sm mt-3">{media.loading}</p>}
       {!showCustomControls && (media.error || subtitles.error) && <p role="alert" className="text-red-400 text-sm mt-3">{media.error || subtitles.error}</p>}

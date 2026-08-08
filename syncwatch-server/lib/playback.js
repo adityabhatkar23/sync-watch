@@ -17,6 +17,23 @@ function getPlaybackState(state, roomId, generation, now = serverNow()) {
   };
 }
 
+function publishPlayback(io, roomId, room, socketId, { type, currentTime, playbackRate, sequence }) {
+  room.state.currentTime = currentTime;
+  room.state.updatedAt = serverNow();
+  room.state.revision++;
+  if (sequence !== undefined) room.commandSequences[socketId] = sequence;
+  if (type === "play" || type === "pause") {
+    room.state.isPlaying = type === "play";
+  }
+  if (playbackRate !== undefined) room.state.playbackRate = playbackRate;
+  io.to(roomId).emit("sync-video", {
+    ...getPlaybackState(room.state, roomId, room.generation, room.state.updatedAt),
+    type,
+    commandSocketId: socketId,
+    commandSequence: sequence,
+  });
+}
+
 function registerPlaybackHandlers(socket, rooms, io) {
   let lastSnapshotAt = -Infinity;
   socket.on("sync-request", (payload) => {
@@ -66,21 +83,8 @@ function registerPlaybackHandlers(socket, rooms, io) {
       return;
     }
 
-    room.state.currentTime = currentTime;
-    room.state.updatedAt = serverNow();
-    room.state.revision++;
-    if (payload.sequence !== undefined) room.commandSequences[socket.id] = payload.sequence;
-    if (type === "play" || type === "pause") {
-      room.state.isPlaying = type === "play";
-    }
-    if (payload.playbackRate !== undefined) room.state.playbackRate = payload.playbackRate;
-    io.to(roomId).emit("sync-video", {
-      ...getPlaybackState(room.state, roomId, room.generation, room.state.updatedAt),
-      type,
-      commandSocketId: socket.id,
-      commandSequence: payload.sequence,
-    });
+    publishPlayback(io, roomId, room, socket.id, payload);
   });
 }
 
-module.exports = { getPlaybackState, registerPlaybackHandlers };
+module.exports = { getPlaybackState, registerPlaybackHandlers, publishPlayback };

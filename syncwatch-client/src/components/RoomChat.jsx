@@ -1,6 +1,7 @@
 import { memo, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { MessageSquare, Pencil, Reply, RotateCcw, Send, SmilePlus, Star, Trash2, User, Users, X } from "lucide-react";
+import { Clock3, MessageSquare, Pencil, Reply, RotateCcw, Send, SmilePlus, Star, Trash2, User, Users, X } from "lucide-react";
 import { matchLabels, readinessLabels } from "../lib/roomLabels";
+import { clock } from "../lib/movieTime";
 
 const messageTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 
@@ -15,6 +16,10 @@ function MemberName({ name, own, role }) {
 
 const emojis = ["👍", "❤️", "😂", "😮", "😢"];
 
+function availableTime(movie, time) {
+  return movie && movie.mediaId === time.mediaId && time.seconds < movie.timeLimit;
+}
+
 function Quote({ parent }) {
   return (
     <blockquote className="min-w-0 truncate border-l-2 border-ice-blue pl-2 text-xs text-zinc-300">
@@ -23,7 +28,7 @@ function Quote({ parent }) {
   );
 }
 
-function MessageActions({ chat, message, userId, connected, canReply, input }) {
+function MessageActions({ chat, message, userId, connected, canReply, input, isHost, movie }) {
   const [mode, setMode] = useState("");
   const [draft, setDraft] = useState("");
   const [version, setVersion] = useState(0);
@@ -63,6 +68,8 @@ function MessageActions({ chat, message, userId, connected, canReply, input }) {
   }
 
   const editing = mode === "edit";
+  const time = message.movieTime;
+  const canSeek = isHost && connected && time && availableTime(movie, time);
   const length = [...draft].length;
   const reactions = emojis.map((emoji) => {
     const users = message.reactions[emoji] || [];
@@ -91,6 +98,13 @@ function MessageActions({ chat, message, userId, connected, canReply, input }) {
           chat.reply(message.id);
           input.current.focus({ preventScroll: true });
         }}><Reply size={15} /></button>
+        {time && <button type="button" className="movie-time" aria-label={`${canSeek ? "Seek to" : "Movie time"} ${clock(time.seconds)}`}
+          disabled={!canSeek || busy || Boolean(mode)} onClick={() => {
+            if (!movie.position(time)) return setError("Movie time unavailable.");
+            apply({ action: "seek", mediaId: time.mediaId, hostEpoch: movie.hostEpoch, revision: movie.revision });
+          }}>
+          <Clock3 size={13} />{clock(time.seconds)}
+        </button>}
         <button type="button" aria-label="React to message" disabled={disabled} aria-expanded={mode === "react"}
           onClick={(event) => choose(event, "react")}><SmilePlus size={15} /></button>
         {userId === message.userId && <>
@@ -116,7 +130,7 @@ function MessageActions({ chat, message, userId, connected, canReply, input }) {
   );
 }
 
-const ChatMessage = memo(function ChatMessage({ message, parent, userId, chat, connected, canReply, input }) {
+const ChatMessage = memo(function ChatMessage({ message, parent, userId, chat, connected, canReply, input, isHost, movie }) {
   const { name, type, timestamp, role } = message;
   const time = <time className="shrink-0 text-xs tabular-nums text-zinc-300" dateTime={new Date(timestamp).toISOString()}>{messageTime.format(timestamp)}</time>;
   if (type !== "text") return (
@@ -132,32 +146,48 @@ const ChatMessage = memo(function ChatMessage({ message, parent, userId, chat, c
       </div>
       {message.replyTo && <Quote parent={parent} />}
       {message.deleted ? <p className="text-xs italic text-zinc-300">Message deleted</p> :
-        <MessageActions chat={chat} message={message} userId={userId} connected={connected} canReply={canReply} input={input} />}
+        <MessageActions chat={chat} message={message} userId={userId} connected={connected} canReply={canReply} input={input}
+          isHost={isHost} movie={movie} />}
     </div>
   );
 });
 
-function Composer({ chat, userId, outgoing, connected, input, replyTo, parent }) {
+function Composer({ chat, userId, outgoing, connected, input, replyTo, parent, movie }) {
   const [draft, setDraft] = useState("");
+  const [attached, setAttached] = useState(null);
+  const [timeError, setTimeError] = useState(false);
+  const time = outgoing?.movieTime ?? attached;
+  const unavailable = time && !availableTime(movie, time);
   const text = outgoing?.text ?? draft;
   const length = [...text].length;
   const pending = outgoing && !outgoing.error;
-  const disabled = !connected || pending || outgoing?.expired || !text.trim() || length > 2000 ||
+  const disabled = !connected || pending || unavailable || outgoing?.expired || !text.trim() || length > 2000 ||
     (replyTo && !outgoing && (!parent || parent.deleted));
 
-  function cancelReply() {
+  function editDraft() {
     if (outgoing) {
       setDraft(text);
+      setAttached(time);
       chat.edit();
     }
+    setTimeError(false);
+  }
+
+  function cancelReply() {
+    editDraft();
     chat.reply(null);
     input.current.focus({ preventScroll: true });
   }
 
   function submit(event) {
     event.preventDefault();
-    if (disabled || !chat.send(text, userId)) return;
+    if (disabled) return;
+    const attachment = time ? movie.position(time) : undefined;
+    if (time && !attachment) return setTimeError(true);
+    if (!chat.send(text, userId, attachment)) return;
     setDraft("");
+    setAttached(null);
+    setTimeError(false);
     input.current.focus();
   }
 
@@ -177,7 +207,7 @@ function Composer({ chat, userId, outgoing, connected, input, replyTo, parent })
         <textarea ref={input} rows={2} aria-label="Chat message" aria-describedby="chat-help" placeholder="Message the room…"
           className="min-w-0 flex-1 resize-none border border-accent-white/50 p-2" dir="auto" maxLength={4001}
           value={text} readOnly={Boolean(pending)} onBlur={() => chat.setTyping(false)} onChange={(event) => {
-            if (outgoing) chat.edit();
+            editDraft();
             setDraft(event.target.value);
             chat.setTyping(Boolean(event.target.value.trim()));
           }} onKeyDown={(event) => {
@@ -188,12 +218,23 @@ function Composer({ chat, userId, outgoing, connected, input, replyTo, parent })
           {outgoing?.error ? <RotateCcw size={18} /> : <Send size={18} />}
         </button>
       </div>
+      <button type="button" className="mt-1 flex min-h-7 items-center gap-1 text-xs text-ice-blue enabled:hover:bg-deep-navy"
+        aria-label={time ? "Remove movie time" : "Attach current movie time"} disabled={pending || (!time && (!connected || !movie))}
+        onClick={() => {
+          const position = time ? null : movie.position();
+          if (!time && !position) return setTimeError(true);
+          editDraft();
+          setAttached(position);
+          input.current.focus({ preventScroll: true });
+        }}>
+        <Clock3 size={14} /> {time ? <><span className="movie-time">{clock(time.seconds)}</span><X size={14} /></> : "Attach current movie time"}
+      </button>
       <div id="chat-help" className="mt-1 flex justify-between gap-2 text-xs text-zinc-300">
         <span>Shift+Enter for a new line</span>
         <span className={length > 2000 ? "text-red-300" : "tabular-nums"}>{length}/2000</span>
       </div>
       <p role="status" className="mt-1 text-xs text-ice-blue empty:hidden">
-        {pending ? "Sending…" : outgoing?.expired ? `${outgoing.error} Edit to start a new message.` :
+        {pending ? "Sending…" : unavailable || timeError ? "Movie time unavailable." : outgoing?.expired ? `${outgoing.error} Edit to start a new message.` :
           outgoing?.error ? `${outgoing.error} Retry or edit your message.` : length > 2000 ? "Message exceeds 2,000 characters." : ""}
       </p>
     </form>
@@ -216,7 +257,7 @@ function Participants({ readiness, userId }) {
   );
 }
 
-export function RoomChat({ chat, userId, readiness }) {
+export function RoomChat({ chat, userId, readiness, isHost, movie }) {
   const state = useSyncExternalStore(chat.subscribe, chat.getSnapshot);
   const { messages, connected, roomId, generation, outgoing, evictedThrough, typing, readThrough } = state;
   const byId = new Map(messages.map((message) => [message.id, message]));
@@ -318,12 +359,13 @@ export function RoomChat({ chat, userId, readiness }) {
               {evictedThrough > 0 && <p className="text-xs text-zinc-300">Older messages are no longer available.</p>}
               {!messages.length && <p className="text-zinc-300">No messages yet.</p>}
               {messages.map((message) => <ChatMessage key={message.id} message={message} parent={byId.get(message.replyTo)}
-                userId={userId} chat={chat} connected={connected} canReply={!outgoing} input={input} />)}
+                userId={userId} chat={chat} connected={connected} canReply={!outgoing} input={input} isHost={isHost}
+                movie={message.movieTime && movie} />)}
             </div>
             <div ref={end} className="h-px" />
           </div>
           <Composer key={`${roomId}:${generation}`} chat={chat} userId={userId} outgoing={outgoing} connected={connected}
-            input={input} replyTo={replyTo} parent={byId.get(replyTo)} />
+            input={input} replyTo={replyTo} parent={byId.get(replyTo)} movie={movie} />
         </div>
       </aside>
     </>
