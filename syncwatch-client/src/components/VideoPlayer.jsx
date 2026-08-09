@@ -1,13 +1,14 @@
 import Navbar from "./NavBar";
 import { PlayerControls } from "./PlayerControls";
 import { RoomChat } from "./RoomChat";
+import { RoomVideo } from "./RoomVideo";
 import { matchLabels, readinessLabels } from "../lib/roomLabels";
 import { moviePosition } from "../lib/movieTime";
 import { useSubtitles } from "../hooks/useSubtitles";
 import { useMediaTracks } from "../hooks/useMediaTracks";
 import { useMediaMatch } from "../hooks/useMediaMatch";
 import { useMediaReadiness } from "../hooks/useMediaReadiness";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { Maximize } from "lucide-react";
 
 const customControls = Boolean(window.PointerEvent && Element.prototype.setPointerCapture && HTMLMediaElement.prototype.play);
@@ -22,6 +23,7 @@ export const VideoPlayer = ({ videoRef, roomId, roomChat, roomVoice, user, isHos
   };
   const subtitles = useSubtitles(videoRef, media.file, media.preferences);
   const playerRef = useRef(null);
+  const [videoOpen, setVideoOpen] = useState(false);
   const showCustomControls = customControls && Boolean(media.file);
   const handleFileChange = (e) => {
     const file = e.target.files[0];
@@ -99,7 +101,9 @@ export const VideoPlayer = ({ videoRef, roomId, roomChat, roomVoice, user, isHos
           }}><Maximize size={18} /></button>
       )}
       </div>
-      <RoomChat chat={roomChat} voice={roomVoice} userId={user.id} readiness={readiness} isHost={isHost} movie={movieContext} />
+      <RoomChat chat={roomChat} voice={roomVoice} userId={user.id} readiness={readiness} isHost={isHost} movie={movieContext}
+        videoOpen={videoOpen} onToggleVideo={() => setVideoOpen((value) => !value)} />
+      <RoomVideo voice={roomVoice} user={user} isHost={isHost} readiness={readiness} open={videoOpen} onClose={() => setVideoOpen(false)} />
       </div>
       {!showCustomControls && media.loading && <p role="status" className="text-ice-blue text-sm mt-3">{media.loading}</p>}
       {!showCustomControls && (media.error || subtitles.error) && <p role="alert" className="text-red-400 text-sm mt-3">{media.error || subtitles.error}</p>}

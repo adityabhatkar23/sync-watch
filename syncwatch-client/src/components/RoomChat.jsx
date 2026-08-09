@@ -1,5 +1,5 @@
 import { memo, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Clock3, Lock, LockOpen, MessageSquare, Pencil, Reply, RotateCcw, Send, SmilePlus, Star, Trash2, User, UserMinus, Users, X } from "lucide-react";
+import { Clock3, Lock, LockOpen, MessageSquare, Pencil, Reply, RotateCcw, Send, SmilePlus, Star, Trash2, User, UserMinus, Users, Video, X } from "lucide-react";
 import { VoiceControls } from "./VoiceControls";
 import { matchLabels, readinessLabels } from "../lib/roomLabels";
 import { clock } from "../lib/movieTime";
@@ -325,7 +325,7 @@ function Participants({ readiness, userId, chat, isHost, connected }) {
   );
 }
 
-export function RoomChat({ chat, voice, userId, readiness, isHost, movie }) {
+export function RoomChat({ chat, voice, userId, readiness, isHost, movie, videoOpen, onToggleVideo }) {
   const state = useSyncExternalStore(chat.subscribe, chat.getSnapshot);
   const { messages, connected, roomId, generation, outgoing, evictedThrough, typing, readThrough } = state;
   const byId = new Map(messages.map((message) => [message.id, message]));
@@ -394,11 +394,17 @@ export function RoomChat({ chat, voice, userId, readiness, isHost, movie }) {
 
   return (
     <>
-      <button type="button" className="room-toggle" ref={toggle} aria-label={toggleLabel} aria-controls="room-panel"
-        aria-expanded={open} onKeyDown={handleKeys} onClick={() => open ? close() : setOpen(true)}>
-        <MessageSquare size={14} className={unread ? "max-sm:hidden" : undefined} /> Chat
-        {unread > 0 && <span className="tabular-nums text-accent-white">{unread > 99 ? "99+" : unread}</span>}
-      </button>
+      <div className="room-toggles">
+        <button type="button" className="room-toggle" aria-label={videoOpen ? "Close video panel" : "Open video panel"}
+          aria-controls="room-video" aria-expanded={videoOpen} onClick={onToggleVideo}>
+          <Video size={14} /> Video
+        </button>
+        <button type="button" className="room-toggle" ref={toggle} aria-label={toggleLabel} aria-controls="room-panel"
+          aria-expanded={open} onKeyDown={handleKeys} onClick={() => open ? close() : setOpen(true)}>
+          <MessageSquare size={14} className={unread ? "max-sm:hidden" : undefined} /> Chat
+          {unread > 0 && <span className="tabular-nums text-accent-white">{unread > 99 ? "99+" : unread}</span>}
+        </button>
+      </div>
       <aside className="room-panel" id="room-panel" ref={panel} tabIndex={-1} hidden={!open} aria-label="Room chat and participants"
         onKeyDown={handleKeys} onKeyUp={(event) => event.stopPropagation()}>
         <div className="room-views">
