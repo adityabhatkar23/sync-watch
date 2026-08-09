@@ -1,12 +1,11 @@
 import React from "react";
-import Logo from "./Logo";
-import { Login } from "./Login";
-export const UsernameScreen = ({onLogin,onRegister}) => {
-  
-  return (
-    <div className="h-screen w-screen flex items-center justify-center lg:flex-row flex-col bg-near-black  gap-8 p-8">
-      <Logo />
+import { AuthBrand, Login } from "./Login";
+
+export const UsernameScreen = ({ onLogin, onRegister }) => (
+  <div className="sw auth-root">
+    <main className="auth-screen auth-counter">
+      <AuthBrand />
       <Login onLogin={onLogin} onRegister={onRegister} />
-    </div>
-  );
-};
+    </main>
+  </div>
+);

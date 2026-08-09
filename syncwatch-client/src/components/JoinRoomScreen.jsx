@@ -1,32 +1,42 @@
 import React from "react";
-import Logo from "./Logo";
-import Button from "./ui/Button";
-import Card from "./ui/Card";
-import Input from "./ui/Input";
+import { Logo, SteppedButton } from "./PixelChrome";
 
-export const JoinRoomScreen = ({ roomId, setRoomId, onJoin, onCreate }) => (
-  <div className="h-screen w-screen flex items-center justify-center lg:flex-row flex-col bg-near-black  gap-8 font-jetbrains p-8">
-    <Logo />
-    <div className="w-full max-w-lg">
-      <Card title="Portal SYNC_WATCH">
-        <div className="space-y-8">
-          <Input
-            label="Room Code"
-            placeholder="Enter room code"
-            value={roomId}
-            onChange={(e) => setRoomId(e.target.value)}
-          />
+export const JoinRoomScreen = ({ roomId, setRoomId, onJoin, onCreate }) => {
+  const handleJoin = (event) => {
+    event.preventDefault();
+    onJoin(roomId);
+  };
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <Button variant="primary" onClick={() => onJoin(roomId)}>
-              Join Room
-            </Button>
-            <Button variant="secondary" onClick={onCreate}>
-              Create Room
-            </Button>
+  return (
+    <main className="sw center lobby-screen">
+      <Logo className="lobby-logo" />
+      <section className="ticket-lobby" aria-labelledby="lobby-title">
+        <h2 id="lobby-title">Room lobby</h2>
+        <article className="room-ticket">
+          <div className="ticket-face">
+            <h3>Host a watch party</h3>
+            <p>Create a room and share its code with your friends.</p>
           </div>
-        </div>
-      </Card>
-    </div>
-  </div>
-);
+          <div className="ticket-end">
+            <span>Room code</span>
+            <strong className="mono ticket-code">AUTO</strong>
+            <span className="ticket-perfprint" aria-hidden="true" />
+            <SteppedButton type="button" onClick={onCreate}>Create room</SteppedButton>
+          </div>
+        </article>
+        <form className="join-counter" onSubmit={handleJoin}>
+          <h3>Join a room</h3>
+          <label htmlFor="room-entry">Room code</label>
+          <div className="join-controls">
+            <span className="auth-input">
+              <input id="room-entry" name="room" spellCheck="false" autoComplete="off" className="mono"
+                value={roomId} placeholder="Enter room code" required
+                onChange={(e) => setRoomId(e.target.value)} />
+            </span>
+            <button type="submit">Join room</button>
+          </div>
+        </form>
+      </section>
+    </main>
+  );
+};
