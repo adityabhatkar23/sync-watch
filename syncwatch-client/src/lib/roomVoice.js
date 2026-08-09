@@ -1,6 +1,17 @@
 const pttKeys = ["KeyV", "KeyB", "KeyT", "KeyG"];
 const prefKey = "syncwatch-voice-preferences";
-const empty = { joined: false, pending: false, status: "Not in voice", error: "", peers: [], blocked: false, muted: false, deafened: false, devices: [], deviceId: "", switching: false, localSpeaking: false, pttEnabled: false, pttKey: "KeyV", pttHeld: false };
+const cameraPrefKey = "syncwatch-camera-preferences";
+const qualities = { low: 360, standard: 480, high: 720 };
+const videoBitrates = { low: 1500000, standard: 2500000, high: 4000000 };
+const cameraLimitDefault = 4;
+const empty = {
+  joined: false, pending: false, status: "Not in voice", error: "", peers: [], blocked: false,
+  muted: false, deafened: false, devices: [], deviceId: "", switching: false, localSpeaking: false,
+  pttEnabled: false, pttKey: "KeyV", pttHeld: false,
+  cameraOn: false, cameraPending: false, cameraSwitching: false, cameraStream: null,
+  cameraDevices: [], cameraDeviceId: "", cameraFacing: "", cameraQuality: "low",
+  cameraError: "", cameraCount: 0, cameraLimit: cameraLimitDefault,
+};
 function loadPreferences() {
   try {
     const stored = JSON.parse(localStorage.getItem(prefKey) || "{}");
@@ -12,10 +23,20 @@ function loadPreferences() {
     };
   } catch { return { muted: false, deafened: false, pttEnabled: false, pttKey: "KeyV" }; }
 }
+function loadCameraPreferences() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(cameraPrefKey) || "{}");
+    return {
+      deviceId: typeof stored.deviceId === "string" ? stored.deviceId.slice(0, 256) : "",
+      quality: Object.hasOwn(qualities, stored.quality) ? stored.quality : "low",
+    };
+  } catch { return { deviceId: "", quality: "low" }; }
+}
 const errors = {
   "already-owned": "Voice is already open in another tab. Leave voice there before joining here.",
   "voice-full": "Voice is full (6 accounts). Try again after someone leaves.",
   "rate-limited": "Too many voice requests. Wait a moment and try again.",
+  "camera-full": "Camera limit reached (4 cameras). Turn off another camera and try again.",
 };
 
 function captureError(error) {
@@ -23,6 +44,14 @@ function captureError(error) {
   if (error?.name === "NotFoundError") return "No microphone found. Connect a microphone and try again.";
   if (error?.name === "NotReadableError" || error?.name === "AbortError") return "Microphone is busy or unavailable. Close other microphone apps and try again.";
   return "Could not capture microphone audio. Check your microphone and try again.";
+}
+function cameraCaptureError(error, switching = false) {
+  if (error?.name === "NotAllowedError" || error?.name === "SecurityError") return "Camera permission denied. Allow camera access in your browser and try again.";
+  if (error?.name === "NotFoundError") return "No camera found. Connect a camera and try again.";
+  if (error?.name === "NotReadableError" || error?.name === "AbortError") return "Camera is already in use or unavailable. Close other camera apps and try again.";
+  if (error?.name === "OverconstrainedError" || error?.name === "ConstraintNotSatisfiedError") return "This camera does not support the requested settings. Choose another camera or quality.";
+  if (error?.name === "NotSupportedError" || error?.name === "TypeError") return "This browser does not support camera capture.";
+  return switching ? "Could not switch camera. The previous camera is still active." : "Could not capture camera video. Check your camera and try again.";
 }
 function safeIceServers(value) {
   if (!Array.isArray(value) || value.length > 4) return [];
@@ -46,10 +75,20 @@ export function createRoomVoice() {
   let sequence = -1;
   let deviceAttempt = 0;
   const preferences = loadPreferences();
+  const cameraPreferences = loadCameraPreferences();
   let muted = preferences.muted, deafened = preferences.deafened;
   let pttEnabled = preferences.pttEnabled, pttKey = preferences.pttKey, pttHeld = false;
   let localSpeaking = false;
   let deviceId = "";
+  let cameraDeviceId = cameraPreferences.deviceId;
+  let cameraQuality = cameraPreferences.quality;
+  let cameraFacing = "";
+  let cameraDesired = false;
+  let cameraStream = null;
+  let cameraToken = 0;
+  let cameraGate = null, resolveCameraGate = null;
+  let cameraOffRetry = null, cameraOffAttempts = 0;
+  let lastMicTransmitting = null;
   let analysis, speakingTimer, polling = false;
   const localActivity = { aboveSince: 0, speaking: false };
   const volumes = new Map();
@@ -68,16 +107,35 @@ export function createRoomVoice() {
   function savePreferences() {
     try { localStorage.setItem(prefKey, JSON.stringify({ muted, deafened, pttEnabled, pttKey })); } catch { /* Storage may be disabled. */ }
   }
+  function saveCameraPreferences() {
+    try { localStorage.setItem(cameraPrefKey, JSON.stringify({ deviceId: cameraDeviceId, quality: cameraQuality })); } catch { /* Storage may be disabled. */ }
+  }
   const transmitting = () => !muted && !deafened && (!pttEnabled || pttHeld);
 
+  function publishMicState(force = false) {
+    if (!state.joined || !connectionId || !socket?.connected || !scope) return;
+    const active = transmitting();
+    if (!force && lastMicTransmitting === active) return;
+    lastMicTransmitting = active;
+    request("voice-action", { ...scope, action: "mic-state", connectionId, mic: active });
+  }
+
   function refresh() {
-    const rows = [...peers.values()].map((peer) => ({ name: peer.name, userId: peer.userId, connectionId: peer.connectionId, status: peer.status,
-      speaking: peer.speaking === true, volume: volumes.get(peer.userId)?.volume ?? 1, locallyMuted: volumes.get(peer.userId)?.muted ?? false }));
+    const rows = [...peers.values()].map((peer) => ({
+      name: peer.name, userId: peer.userId, connectionId: peer.connectionId, status: peer.status,
+      speaking: peer.speaking === true, volume: volumes.get(peer.userId)?.volume ?? 1,
+      locallyMuted: volumes.get(peer.userId)?.muted ?? false,
+      camera: peer.camera === true, mic: peer.mic !== false,
+      videoStream: peer.camera === true && peer.videoStream ? peer.videoStream : null,
+    }));
     const status = rows.some((peer) => peer.status === "Failed") ? "Failed" :
       rows.some((peer) => peer.status === "Reconnecting") ? "Reconnecting" :
         rows.some((peer) => peer.status !== "Connected") ? "Connecting" : rows.length ? "Connected" : "Waiting for others";
-    update({ peers: rows, status, blocked: [...peers.values()].some((peer) => peer.blocked),
-      muted, deafened, pttEnabled, pttKey, pttHeld, localSpeaking });
+    update({
+      peers: rows, status, blocked: [...peers.values()].some((peer) => peer.blocked),
+      muted, deafened, pttEnabled, pttKey, pttHeld, localSpeaking,
+      cameraOn: Boolean(cameraStream), cameraStream, cameraFacing,
+    });
   }
 
   function editableTarget(target) {
@@ -188,43 +246,83 @@ export function createRoomVoice() {
     document.removeEventListener("visibilitychange", onVisibilityChange);
   }
 
-  function closePeer(peer) {
-    peer.closed = true;
-    peer.speaking = false;
-    clearTimeout(peer.timer);
-    peer.queue.length = 0;
-    peer.ice.length = 0;
-    peer.pc.onicecandidate = peer.pc.ontrack = peer.pc.onconnectionstatechange = null;
-    peer.pc.close();
-    if (peer.audio) {
-      peer.audio.pause();
-      peer.audio.srcObject = null;
-      peer.audio.remove();
-    }
+  function stopTrack(track) {
+    if (!track) return;
+    track.onended = null;
+    try { track.stop(); } catch { /* Already stopped. */ }
+  }
+  function releaseLocalCamera() {
+    const previous = cameraStream;
+    cameraStream = null;
+    cameraFacing = "";
+    if (previous) for (const track of previous.getTracks()) stopTrack(track);
+  }
+  function attachCameraHandlers(source) {
+    const track = source.getVideoTracks()[0];
+    if (!track) return;
+    track.onended = () => {
+      if (cameraStream !== source) return;
+      cameraDesired = false;
+      cancelCameraGate();
+      cameraToken++;
+      releaseLocalCamera();
+      update({
+        cameraOn: false, cameraPending: false, cameraSwitching: false, cameraStream: null,
+        cameraFacing: "", cameraError: "Camera disconnected. Check your device, then turn the camera on again.",
+      });
+      refresh();
+      syncCameraToPeers();
+      const previousConnection = connectionId;
+      if (previousConnection && socket?.connected) reportCameraOff(previousConnection);
+    };
+  }
+  function openCameraGate() {
+    cancelCameraGate();
+    cameraGate = new Promise((resolve) => { resolveCameraGate = resolve; });
+  }
+  function cancelCameraGate() {
+    const resolve = resolveCameraGate;
+    resolveCameraGate = null;
+    cameraGate = null;
+    resolve?.();
+  }
+  async function waitCameraGate() {
+    const gate = cameraGate;
+    if (gate) await gate;
   }
 
   function stop(message = "Not in voice", error = "") {
     attempt++;
-    deviceAttempt++;
+    cameraToken++;
+    cancelCameraGate();
+    clearTimeout(cameraOffRetry);
+    cameraOffRetry = null;
+    cameraOffAttempts = 0;
     detachPtt();
     stopAnalysis();
     pttHeld = false;
     localSpeaking = false;
+    lastMicTransmitting = null;
     const previous = connectionId;
     connectionId = null;
     iceServers = [];
     sequence = -1;
     for (const peer of peers.values()) closePeer(peer);
     peers.clear();
-    stream?.getTracks().forEach((track) => { track.onended = null; track.stop(); });
+    releaseLocalCamera();
+    stream?.getTracks().forEach(stopTrack);
     stream = null;
     if (previous && socket?.connected) request("voice-action", { ...scope, action: "leave", connectionId: previous });
     navigator.mediaDevices?.removeEventListener("devicechange", listDevices);
-    update({ ...empty, muted, deafened, deviceId, pttEnabled, pttKey, pttHeld: false, localSpeaking: false, status: message, error });
+    update({
+      ...empty, muted, deafened, deviceId, pttEnabled, pttKey, pttHeld: false, localSpeaking: false,
+      cameraDeviceId, cameraQuality, cameraFacing: "", cameraError: "", status: message, error,
+    });
   }
 
   function leave(message = "Not in voice", error = "") {
     desired = false;
+    cameraDesired = false;
     stop(message, error);
   }
 
@@ -237,6 +335,7 @@ export function createRoomVoice() {
       peer.audio.volume = preference?.volume ?? 1;
       if (deafened || preference?.muted) peer.speaking = false;
     }
+    publishMicState();
     refresh();
   }
 
@@ -244,8 +343,15 @@ export function createRoomVoice() {
     const token = attempt;
     try {
       const devices = await navigator.mediaDevices.enumerateDevices();
-      if (token === attempt && stream) update({ devices: devices.filter((device) => device.kind === "audioinput") });
-    } catch { if (token === attempt && stream) update({ error: "Could not list microphones. Check browser device permissions." }); }
+      if (token === attempt && stream) {
+        update({
+          devices: devices.filter((device) => device.kind === "audioinput"),
+          cameraDevices: devices.filter((device) => device.kind === "videoinput" && device.deviceId !== "default"),
+        });
+      }
+    } catch {
+      if (token === attempt && stream) update({ error: "Could not list microphones. Check browser device permissions." });
+    }
   }
 
   function capture(id) {
@@ -254,6 +360,154 @@ export function createRoomVoice() {
     for (const key of ["echoCancellation", "noiseSuppression", "autoGainControl"]) if (supported[key]) audio[key] = true;
     if (id) audio.deviceId = { exact: id };
     return navigator.mediaDevices.getUserMedia({ audio, video: false });
+  }
+
+  function cameraConstraints({ deviceId: preferredId = "", facingMode = "", quality = cameraQuality } = {}) {
+    const height = qualities[quality] || qualities.low;
+    const video = {
+      width: { ideal: Math.round(height * 16 / 9) },
+      height: { ideal: height },
+      frameRate: { ideal: 24 },
+    };
+    if (preferredId) video.deviceId = { exact: preferredId };
+    else if (facingMode) video.facingMode = { ideal: facingMode };
+    return video;
+  }
+  function captureCamera(options) {
+    return navigator.mediaDevices.getUserMedia({ audio: false, video: cameraConstraints(options) });
+  }
+  async function captureInitialCamera() {
+    try {
+      return await captureCamera({ deviceId: cameraDeviceId, quality: cameraQuality });
+    } catch (error) {
+      if (cameraDeviceId && (error?.name === "OverconstrainedError" || error?.name === "NotFoundError")) {
+        cameraDeviceId = "";
+        saveCameraPreferences();
+        update({ cameraDeviceId });
+        return captureCamera({ deviceId: "", quality: cameraQuality });
+      }
+      throw error;
+    }
+  }
+
+  async function applyVideoEncoding(sender) {
+    if (!sender?.track || sender.track.kind !== "video" || typeof sender.getParameters !== "function" || typeof sender.setParameters !== "function") return;
+    try {
+      const parameters = sender.getParameters();
+      if (!Array.isArray(parameters.encodings) || !parameters.encodings.length) return;
+      const maxBitrate = videoBitrates[cameraQuality] || videoBitrates.low;
+      // Setting maxFramerate through setParameters made Chromium throttle to ~10 fps; the capture track owns the 24 fps target.
+      for (const encoding of parameters.encodings) encoding.maxBitrate = maxBitrate;
+      await sender.setParameters(parameters);
+    } catch { /* Optional encoding constraints vary by browser. */ }
+  }
+
+  async function syncVideoTransceiver(peer) {
+    if (!alive(peer)) return;
+    const { pc } = peer;
+    const track = cameraStream?.getVideoTracks?.().find((item) => item.readyState === "live") || null;
+    const local = Boolean(track);
+    let transceiver = pc.getTransceivers().find((item) => item.receiver?.track?.kind === "video" || item.sender?.track?.kind === "video");
+    if (!transceiver) {
+      if (!peer.offerer) return;
+      if (local) {
+        pc.addTrack(track, cameraStream);
+        transceiver = pc.getTransceivers().find((item) => item.sender?.track === track || item.receiver?.track?.kind === "video");
+      } else if (peer.camera) {
+        pc.addTransceiver("video", { direction: "recvonly" });
+        transceiver = pc.getTransceivers().find((item) => item.receiver?.track?.kind === "video");
+      }
+    }
+    if (!transceiver) return;
+    if (local) {
+      if (transceiver.sender.track !== track) await transceiver.sender.replaceTrack(track);
+      await applyVideoEncoding(transceiver.sender);
+    } else if (transceiver.sender.track) {
+      await transceiver.sender.replaceTrack(null);
+    }
+    let wanted;
+    if (peer.offerer) wanted = local ? (peer.camera ? "sendrecv" : "sendonly") : (peer.camera ? "recvonly" : "inactive");
+    else wanted = local ? "sendrecv" : "recvonly";
+    if (transceiver.direction !== wanted) transceiver.direction = wanted;
+  }
+
+  function enqueue(peer, task) {
+    return new Promise((resolve) => {
+      if (!alive(peer)) return resolve(undefined);
+      if (peer.queue.length >= 80) { recover(peer); return resolve(undefined); }
+      peer.queue.push({ task, resolve });
+      if (peer.running) return;
+      peer.running = true;
+      (async () => {
+        try {
+          while (alive(peer) && peer.queue.length) {
+            const item = peer.queue.shift();
+            try { item.resolve(await item.task()); } catch { item.resolve(undefined); if (alive(peer)) recover(peer); }
+          }
+        } finally { peer.running = false; }
+      })();
+    });
+  }
+  async function syncCameraToPeers() {
+    const active = [...peers.values()].filter(alive);
+    await Promise.all(active.map((peer) => enqueue(peer, () => syncVideoTransceiver(peer))));
+  }
+  function queueNegotiation(peer) {
+    if (!alive(peer) || !peer.offerer) return;
+    peer.negotiateNeeded = true;
+    if (peer.negotiating || peer.negotiationQueued) return;
+    peer.negotiationQueued = true;
+    enqueue(peer, async () => {
+      peer.negotiationQueued = false;
+      if (!alive(peer) || !peer.negotiateNeeded || peer.negotiating) return;
+      await waitCameraGate();
+      if (!alive(peer) || !peer.negotiateNeeded || peer.negotiating || peer.pc.signalingState !== "stable") return;
+      peer.negotiateNeeded = false;
+      peer.negotiating = true;
+      try {
+        await syncVideoTransceiver(peer);
+        if (!alive(peer)) return;
+        if (peer.pc.signalingState !== "stable") {
+          peer.negotiating = false;
+          peer.negotiateNeeded = true;
+          return;
+        }
+        const offer = await peer.pc.createOffer();
+        if (!alive(peer) || peer.pc.signalingState !== "stable") {
+          peer.negotiating = false;
+          peer.negotiateNeeded = true;
+          return;
+        }
+        await peer.pc.setLocalDescription(offer);
+        if (!await send(peer, { type: "offer", sdp: peer.pc.localDescription.sdp }) && alive(peer)) peer.negotiating = false;
+      } catch {
+        peer.negotiating = false;
+        if (alive(peer)) recover(peer);
+      }
+    });
+  }
+  function queueNegotiationAll() {
+    for (const peer of [...peers.values()]) if (alive(peer) && peer.offerer) queueNegotiation(peer);
+  }
+
+  async function reportCameraOff(previousConnection) {
+    if (!previousConnection || !socket?.connected || !scope) return;
+    cameraOffAttempts = 0;
+    await attemptCameraOff(previousConnection);
+  }
+  async function attemptCameraOff(previousConnection) {
+    if (!socket?.connected || !scope) return;
+    const result = await request("voice-action", { ...scope, action: "camera-off", connectionId: previousConnection });
+    if (result?.ok) {
+      cameraOffAttempts = 0;
+      if (connectionId === previousConnection) queueNegotiationAll();
+    } else if (result?.error === "rate-limited" && cameraOffAttempts < 2 && !cameraOffRetry) {
+      cameraOffAttempts++;
+      cameraOffRetry = setTimeout(() => {
+        cameraOffRetry = null;
+        attemptCameraOff(previousConnection);
+      }, 1500 * cameraOffAttempts);
+    }
   }
 
   async function switchMicrophone(id) {
@@ -291,7 +545,6 @@ export function createRoomVoice() {
       const rollback = await Promise.allSettled(replaced.map((sender) => sender.replaceTrack(old)));
       if (token === deviceAttempt) {
         if (rollback.some((result) => result.status === "rejected")) {
-          // Recreate inconsistent transports while retaining the working microphone.
           for (const peer of peers.values()) recover(peer);
         }
         update({ error: error?.name && error.name !== "Error" ? captureError(error) : "Could not switch microphone. The previous microphone is still selected." });
@@ -299,6 +552,217 @@ export function createRoomVoice() {
     } finally {
       replacement?.getTracks().forEach((track) => track.stop());
       if (token === deviceAttempt) update({ switching: false });
+    }
+  }
+
+  async function enableCamera() {
+    if (!state.joined || state.cameraPending || state.cameraSwitching || cameraStream) return;
+    if (!window.isSecureContext) {
+      cameraDesired = false;
+      update({ cameraError: "Camera access requires a secure HTTPS connection or localhost." });
+      return;
+    }
+    if (typeof navigator.mediaDevices?.getUserMedia !== "function" || typeof window.RTCPeerConnection !== "function") {
+      cameraDesired = false;
+      update({ cameraError: "This browser does not support camera calls." });
+      return;
+    }
+    cameraDesired = true;
+    const token = ++cameraToken;
+    update({ cameraPending: true, cameraError: "" });
+    let captured = null;
+    let authorized = false;
+    const requestConnection = connectionId;
+    try {
+      captured = await captureInitialCamera();
+      if (token !== cameraToken || !state.joined) {
+        captured?.getTracks().forEach(stopTrack);
+        return;
+      }
+      const track = captured.getVideoTracks()[0];
+      if (!track) throw new Error("No video track");
+      openCameraGate();
+      let result;
+      try {
+        result = await request("voice-action", { ...scope, action: "camera-on", connectionId: requestConnection });
+      } finally {
+        cancelCameraGate();
+      }
+      if (token !== cameraToken || !state.joined) {
+        if (result?.ok && requestConnection && socket?.connected) reportCameraOff(requestConnection);
+        captured.getTracks().forEach(stopTrack);
+        return;
+      }
+      if (!result?.ok) {
+        captured.getTracks().forEach(stopTrack);
+        cameraDesired = false;
+        update({ cameraPending: false, cameraError: errors[result?.error] || "Could not enable camera. Check your camera and try again." });
+        return;
+      }
+      authorized = true;
+      cameraStream = captured;
+      attachCameraHandlers(cameraStream);
+      captured = null;
+      const settings = cameraStream.getVideoTracks()[0].getSettings?.() || {};
+      cameraDeviceId = settings.deviceId || cameraDeviceId;
+      cameraFacing = settings.facingMode || "";
+      saveCameraPreferences();
+      update({
+        cameraPending: false, cameraError: "", cameraStream, cameraOn: true,
+        cameraDeviceId, cameraFacing, cameraQuality, cameraSwitching: false,
+      });
+      refresh();
+      listDevices();
+      await syncCameraToPeers();
+      queueNegotiationAll();
+    } catch (error) {
+      captured?.getTracks().forEach(stopTrack);
+      if (authorized && requestConnection && socket?.connected) reportCameraOff(requestConnection);
+      if (authorized && cameraStream) releaseLocalCamera();
+      if (token === cameraToken) {
+        cameraDesired = false;
+        await syncCameraToPeers();
+        update({
+          cameraPending: false, cameraOn: false, cameraStream: null, cameraSwitching: false,
+          cameraFacing: "", cameraError: cameraCaptureError(error),
+        });
+        refresh();
+      }
+    }
+  }
+
+  async function disableCamera() {
+    if (!state.joined && !cameraStream && !state.cameraPending) return;
+    cameraDesired = false;
+    cameraToken++;
+    releaseLocalCamera();
+    update({ cameraPending: false, cameraOn: false, cameraStream: null, cameraSwitching: false, cameraFacing: "", cameraError: "" });
+    refresh();
+    if (!state.joined || !connectionId) return;
+    const previousConnection = connectionId;
+    const result = await request("voice-action", { ...scope, action: "camera-off", connectionId: previousConnection });
+    if (result?.error === "rate-limited") {
+      cameraOffAttempts = 0;
+      scheduleCameraOffRetry(previousConnection);
+    }
+    await syncCameraToPeers();
+    if (result?.ok) queueNegotiationAll();
+    refresh();
+  }
+  function scheduleCameraOffRetry(previousConnection) {
+    if (cameraOffRetry) return;
+    cameraOffAttempts++;
+    if (cameraOffAttempts > 2) return;
+    cameraOffRetry = setTimeout(() => {
+      cameraOffRetry = null;
+      if (!socket?.connected || connectionId !== previousConnection) return;
+      request("voice-action", { ...scope, action: "camera-off", connectionId: previousConnection }).then((result) => {
+        if (result?.ok) queueNegotiationAll();
+        else if (result?.error === "rate-limited") scheduleCameraOffRetry(previousConnection);
+      });
+    }, 1500 * cameraOffAttempts);
+  }
+
+  async function replaceCamera(options = {}) {
+    if (!state.joined || state.cameraSwitching) return;
+    if (!cameraStream) {
+      if (typeof options.deviceId === "string") cameraDeviceId = options.deviceId;
+      if (Object.hasOwn(qualities, options.quality)) cameraQuality = options.quality;
+      saveCameraPreferences();
+      update({ cameraDeviceId, cameraQuality });
+      return;
+    }
+    const token = ++cameraToken;
+    const voiceAttempt = attempt;
+    const original = cameraStream;
+    const oldTrack = original.getVideoTracks()[0];
+    const deviceIdOption = typeof options.deviceId === "string" ? options.deviceId : undefined;
+    const facingOption = typeof options.facingMode === "string" ? options.facingMode : "";
+    const qualityOption = Object.hasOwn(qualities, options.quality) ? options.quality : cameraQuality;
+    let replacement = null;
+    const replaced = [];
+    let committed = false;
+    update({ cameraSwitching: true, cameraError: "" });
+    const aborted = () => token !== cameraToken || voiceAttempt !== attempt || cameraStream !== original;
+    try {
+      replacement = await captureCamera({ deviceId: deviceIdOption ?? cameraDeviceId, facingMode: facingOption, quality: qualityOption });
+      const track = replacement.getVideoTracks()[0];
+      if (!track) throw new Error("No video track");
+      if (aborted()) return;
+      while (true) {
+        const senders = [...peers.values()].filter(alive).flatMap((peer) => peer.pc.getSenders())
+          .filter((sender) => sender.track === oldTrack && !replaced.includes(sender));
+        if (!senders.length) break;
+        for (const sender of senders) {
+          if (aborted()) return;
+          await sender.replaceTrack(track);
+          replaced.push(sender);
+          if (aborted()) return;
+          await applyVideoEncoding(sender);
+        }
+      }
+      cameraStream = replacement;
+      replacement = null;
+      committed = true;
+      attachCameraHandlers(cameraStream);
+      for (const old of original.getTracks()) stopTrack(old);
+      for (const sender of [...peers.values()].filter(alive).flatMap((peer) => peer.pc.getSenders()).filter((item) => item.track === track)) await applyVideoEncoding(sender);
+      const settings = track.getSettings?.() || {};
+      cameraDeviceId = settings.deviceId || deviceIdOption || (facingOption ? "" : cameraDeviceId);
+      cameraQuality = qualityOption;
+      cameraFacing = settings.facingMode || facingOption || "";
+      saveCameraPreferences();
+      update({ cameraSwitching: false, cameraError: "", cameraStream, cameraDeviceId, cameraFacing, cameraQuality });
+      refresh();
+      listDevices();
+    } catch (error) {
+      if (!aborted()) {
+        const rollback = await Promise.allSettled(replaced.map((sender) => sender.replaceTrack(oldTrack)));
+        if (rollback.some((result) => result.status === "rejected")) {
+          for (const peer of peers.values()) recover(peer);
+        }
+        update({ cameraSwitching: false, cameraError: cameraCaptureError(error, true) });
+      }
+    } finally {
+      replacement?.getTracks().forEach(stopTrack);
+      if (token === cameraToken) update({ cameraSwitching: false });
+      if (!committed && aborted()) {
+        await syncCameraToPeers();
+        refresh();
+      } else refresh();
+    }
+  }
+  function selectCamera(deviceIdValue) {
+    if (typeof deviceIdValue !== "string") return;
+    return replaceCamera({ deviceId: deviceIdValue });
+  }
+  function setCameraQuality(quality) {
+    if (!Object.hasOwn(qualities, quality)) return;
+    return replaceCamera({ quality });
+  }
+  function flipCamera() {
+    if (!cameraStream || !["user", "environment"].includes(cameraFacing)) return;
+    return replaceCamera({ deviceId: "", facingMode: cameraFacing === "user" ? "environment" : "user" });
+  }
+
+  function closePeer(peer) {
+    peer.closed = true;
+    peer.speaking = false;
+    clearTimeout(peer.timer);
+    for (const item of peer.queue) item.resolve(undefined);
+    peer.queue.length = 0;
+    peer.ice.length = 0;
+    peer.pc.onicecandidate = peer.pc.ontrack = peer.pc.onconnectionstatechange = null;
+    peer.pc.close();
+    if (peer.audio) {
+      peer.audio.pause();
+      peer.audio.srcObject = null;
+      peer.audio.remove();
+    }
+    if (peer.videoTrack) {
+      stopTrack(peer.videoTrack);
+      peer.videoTrack = null;
+      peer.videoStream = null;
     }
   }
 
@@ -323,21 +787,6 @@ export function createRoomVoice() {
     peer.timer = setTimeout(() => recover(peer), delay);
   }
 
-  function enqueue(peer, task) {
-    if (!alive(peer)) return;
-    if (peer.queue.length >= 80) return recover(peer);
-    peer.queue.push(task);
-    if (peer.running) return;
-    peer.running = true;
-    (async () => {
-      try {
-        while (alive(peer) && peer.queue.length) await peer.queue.shift()();
-      } catch {
-        if (alive(peer)) recover(peer);
-      } finally { peer.running = false; }
-    })();
-  }
-
   async function send(peer, content) {
     if (!alive(peer)) return false;
     const result = await request("voice-signal", { ...scope, connectionId, targetId: peer.connectionId, pairId: peer.pairId, ...content });
@@ -355,26 +804,61 @@ export function createRoomVoice() {
     }
   }
 
+  function setRemoteVideo(peer, track) {
+    if (!alive(peer) || track.kind !== "video") return;
+    if (peer.videoTrack && peer.videoTrack !== track) stopTrack(peer.videoTrack);
+    peer.videoTrack = track;
+    peer.videoStream = new MediaStream([track]);
+    track.onended = () => {
+      if (peer.videoTrack !== track) return;
+      peer.videoTrack = null;
+      peer.videoStream = null;
+      refresh();
+    };
+    refresh();
+  }
+  async function flushIce(peer) {
+    const { pc } = peer;
+    for (const candidate of peer.ice.splice(0)) {
+      if (!alive(peer)) return;
+      try { await pc.addIceCandidate(candidate); } catch { /* Obsolete candidate from an earlier negotiation. */ }
+    }
+  }
+
   function addPeer(info) {
     const pc = new RTCPeerConnection({ iceServers: iceServers.map((entry) => ({ ...entry, urls: Array.isArray(entry.urls) ? [...entry.urls] : entry.urls })) });
-    const peer = { ...info, pc, queue: [], ice: [], running: false, closed: false, status: "Connecting", sentIce: 0, receivedIce: 0, createdAt: Date.now(), connectedAt: 0 };
+    const peer = {
+      ...info, camera: info.camera === true, mic: info.mic !== false, pc, queue: [], ice: [], running: false,
+      closed: false, status: "Connecting", sentIce: 0, receivedIce: 0, createdAt: Date.now(), connectedAt: 0,
+      audio: null, videoTrack: null, videoStream: null, negotiating: false, negotiateNeeded: false, negotiationQueued: false,
+    };
     peers.set(info.connectionId, peer);
     for (const track of stream.getAudioTracks()) pc.addTrack(track, stream);
+    if (peer.offerer) {
+      const videoTrack = cameraStream?.getVideoTracks?.().find((track) => track.readyState === "live");
+      if (videoTrack) pc.addTrack(videoTrack, cameraStream);
+      else if (peer.camera) pc.addTransceiver("video", { direction: "recvonly" });
+    }
     pc.onicecandidate = ({ candidate }) => {
       if (!candidate || !alive(peer)) return;
-      if (++peer.sentIce > 64 || JSON.stringify(candidate).length > 2048) return recover(peer);
+      if (++peer.sentIce > 128 || JSON.stringify(candidate).length > 2048) return recover(peer);
       enqueue(peer, () => send(peer, { type: "ice", candidate: candidate.toJSON() }));
     };
     pc.ontrack = ({ track }) => {
-      if (!alive(peer) || track.kind !== "audio" || peer.audio) return;
-      const audio = document.createElement("audio");
-      audio.dataset.voicePeer = peer.connectionId;
-      audio.setAttribute("aria-label", `Voice audio from ${peer.name}`);
-      audio.srcObject = new MediaStream([track]);
-      peer.audio = audio;
-      applyAudio();
-      document.body.append(audio);
-      play(peer);
+      if (!alive(peer)) return;
+      if (track.kind === "audio") {
+        if (peer.audio) return;
+        const audio = document.createElement("audio");
+        audio.dataset.voicePeer = peer.connectionId;
+        audio.setAttribute("aria-label", `Voice audio from ${peer.name}`);
+        audio.srcObject = new MediaStream([track]);
+        peer.audio = audio;
+        applyAudio();
+        document.body.append(audio);
+        play(peer);
+      } else if (track.kind === "video") {
+        setRemoteVideo(peer, track);
+      }
     };
     pc.onconnectionstatechange = () => {
       if (!alive(peer)) return;
@@ -394,25 +878,42 @@ export function createRoomVoice() {
       refresh();
     };
     arm(peer, 15000);
-    if (peer.offerer) enqueue(peer, async () => {
-      await pc.setLocalDescription(await pc.createOffer());
-      if (alive(peer)) await send(peer, { type: "offer", sdp: pc.localDescription.sdp });
-    });
+    enqueue(peer, () => syncVideoTransceiver(peer));
+    if (peer.offerer) queueNegotiation(peer);
   }
 
   function receivePeers(data) {
     if (!current(data) || !stream || !Number.isSafeInteger(data.sequence) || data.sequence <= sequence ||
       !Array.isArray(data.peers) || data.peers.length > 5 || !data.peers.every((info) =>
-        typeof info.connectionId === "string" && typeof info.pairId === "string" && typeof info.name === "string" && typeof info.offerer === "boolean") ||
+        typeof info.connectionId === "string" && typeof info.pairId === "string" && typeof info.name === "string" &&
+        typeof info.offerer === "boolean" && (info.camera === undefined || typeof info.camera === "boolean") &&
+        (info.mic === undefined || typeof info.mic === "boolean")) ||
       new Set(data.peers.map((peer) => peer.connectionId)).size !== data.peers.length) return;
     sequence = data.sequence;
+    update({
+      cameraCount: Number.isSafeInteger(data.cameraCount) && data.cameraCount >= 0 ? data.cameraCount : state.cameraCount,
+      cameraLimit: Number.isSafeInteger(data.cameraLimit) && data.cameraLimit > 0 && data.cameraLimit <= 8 ? data.cameraLimit : state.cameraLimit,
+    });
     for (const [id, peer] of peers) {
       if (data.peers.some((info) => info.connectionId === id && info.pairId === peer.pairId)) continue;
       closePeer(peer);
       peers.delete(id);
     }
     try {
-      for (const info of data.peers) if (!peers.has(info.connectionId)) addPeer(info);
+      for (const info of data.peers) {
+        const existing = peers.get(info.connectionId);
+        if (existing) {
+          const cameraChanged = existing.camera !== (info.camera === true);
+          existing.name = info.name;
+          existing.userId = info.userId;
+          existing.camera = info.camera === true;
+          existing.mic = info.mic !== false;
+          if (cameraChanged) {
+            enqueue(existing, () => syncVideoTransceiver(existing));
+            if (existing.offerer) queueNegotiation(existing);
+          }
+        } else addPeer(info);
+      }
       refresh();
     } catch { leave("Failed", "Could not start voice connections. Try joining again."); }
   }
@@ -423,26 +924,43 @@ export function createRoomVoice() {
     if (!peer || peer.pairId !== data.pairId) return;
     const { pc } = peer;
     if (data.type === "ice") {
-      if (++peer.receivedIce > 64 || !data.candidate || JSON.stringify(data.candidate).length > 2048) return recover(peer);
+      if (++peer.receivedIce > 128 || !data.candidate || JSON.stringify(data.candidate).length > 2048) return recover(peer);
       enqueue(peer, async () => {
-        if (!pc.remoteDescription) peer.ice.push(data.candidate);
-        else await pc.addIceCandidate(data.candidate);
+        if (!alive(peer)) return;
+        if (!pc.remoteDescription || pc.signalingState === "have-local-offer") {
+          if (peer.ice.length < 128) peer.ice.push(data.candidate);
+          return;
+        }
+        try { await pc.addIceCandidate(data.candidate); } catch {
+          if (peer.ice.length < 128) peer.ice.push(data.candidate);
+        }
       });
       return;
     }
     if (!["offer", "answer"].includes(data.type) || typeof data.sdp !== "string" || data.sdp.length > 24576 ||
-      (data.type === "offer") === peer.offerer || peer.descriptionReceived) return;
-    peer.descriptionReceived = true;
+      (data.type === "offer") === peer.offerer) return;
     enqueue(peer, async () => {
-      await pc.setRemoteDescription({ type: data.type, sdp: data.sdp });
+      await waitCameraGate();
       if (!alive(peer)) return;
-      for (const candidate of peer.ice.splice(0)) {
+      if (data.type === "offer") {
+        if (pc.signalingState !== "stable") return;
+        await syncVideoTransceiver(peer);
+        await pc.setRemoteDescription({ type: "offer", sdp: data.sdp });
         if (!alive(peer)) return;
-        await pc.addIceCandidate(candidate);
-      }
-      if (data.type === "offer" && alive(peer)) {
-        await pc.setLocalDescription(await pc.createAnswer());
+        await flushIce(peer);
+        await syncVideoTransceiver(peer);
+        for (const sender of pc.getSenders()) if (sender.track?.kind === "video") await applyVideoEncoding(sender);
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
         if (alive(peer)) await send(peer, { type: "answer", sdp: pc.localDescription.sdp });
+      } else {
+        if (pc.signalingState !== "have-local-offer") return;
+        await pc.setRemoteDescription({ type: "answer", sdp: data.sdp });
+        if (!alive(peer)) return;
+        await flushIce(peer);
+        for (const sender of pc.getSenders()) if (sender.track?.kind === "video") await applyVideoEncoding(sender);
+        peer.negotiating = false;
+        if (peer.negotiateNeeded) queueNegotiation(peer);
       }
     });
   }
@@ -472,7 +990,11 @@ export function createRoomVoice() {
     const remote = pair ? report.get(pair.remoteCandidateId) : null;
     const inbound = stats.find((entry) => entry.type === "inbound-rtp" && (entry.kind || entry.mediaType) === "audio");
     const outbound = stats.find((entry) => entry.type === "outbound-rtp" && (entry.kind || entry.mediaType) === "audio");
+    const inboundVideo = stats.find((entry) => entry.type === "inbound-rtp" && (entry.kind || entry.mediaType) === "video");
+    const outboundVideo = stats.find((entry) => entry.type === "outbound-rtp" && (entry.kind || entry.mediaType) === "video");
     const codec = inbound ? report.get(inbound.codecId) : null;
+    const videoCodec = inboundVideo ? report.get(inboundVideo.codecId) : null;
+    const outboundVideoCodec = outboundVideo ? report.get(outboundVideo.codecId) : null;
     const jitterBufferSeconds = inbound?.jitterBufferEmittedCount > 0 ? inbound.jitterBufferDelay / inbound.jitterBufferEmittedCount : null;
     const rttSeconds = pair?.currentRoundTripTime ?? remote?.roundTripTime ?? null;
     const relayed = local && remote ? local.candidateType === "relay" || remote.candidateType === "relay" : null;
@@ -486,6 +1008,7 @@ export function createRoomVoice() {
         localType: local.candidateType,
         remoteType: remote.candidateType,
         protocol: pair.protocol || local.protocol || remote.protocol,
+        relayProtocol: local.relayProtocol || remote.relayProtocol || null,
         relayed,
         direct: !relayed,
       } : null,
@@ -507,6 +1030,39 @@ export function createRoomVoice() {
         packetsSent: outbound?.packetsSent ?? 0,
         retransmittedPacketsSent: outbound?.retransmittedPacketsSent ?? 0,
       },
+      video: {
+        inbound: {
+          codec: videoCodec?.mimeType || null,
+          bytesReceived: inboundVideo?.bytesReceived ?? 0,
+          packetsReceived: inboundVideo?.packetsReceived ?? 0,
+          packetsLost: inboundVideo?.packetsLost ?? 0,
+          fractionLost: inboundVideo?.fractionLost ?? 0,
+          jitterMs: inboundVideo?.jitter !== undefined ? inboundVideo.jitter * 1000 : null,
+          framesDecoded: inboundVideo?.framesDecoded ?? 0,
+          framesDropped: inboundVideo?.framesDropped ?? 0,
+          framesPerSecond: inboundVideo?.framesPerSecond ?? null,
+          width: inboundVideo?.frameWidth ?? null,
+          height: inboundVideo?.frameHeight ?? null,
+          freezeCount: inboundVideo?.freezeCount ?? 0,
+          totalFreezesDurationMs: (inboundVideo?.totalFreezesDuration ?? 0) * 1000,
+          totalDecodeTimeMs: (inboundVideo?.totalDecodeTime ?? 0) * 1000,
+          nackCount: inboundVideo?.nackCount ?? 0,
+          pliCount: inboundVideo?.pliCount ?? 0,
+        },
+        outbound: {
+          codec: outboundVideoCodec?.mimeType || null,
+          bytesSent: outboundVideo?.bytesSent ?? 0,
+          packetsSent: outboundVideo?.packetsSent ?? 0,
+          retransmittedPacketsSent: outboundVideo?.retransmittedPacketsSent ?? 0,
+          framesEncoded: outboundVideo?.framesEncoded ?? 0,
+          framesPerSecond: outboundVideo?.framesPerSecond ?? null,
+          width: outboundVideo?.frameWidth ?? null,
+          height: outboundVideo?.frameHeight ?? null,
+          totalEncodeTimeMs: (outboundVideo?.totalEncodeTime ?? 0) * 1000,
+          qualityLimitationReason: outboundVideo?.qualityLimitationReason ?? null,
+          nackCount: outboundVideo?.nackCount ?? 0,
+        },
+      },
       memory: memory(),
       sampleDurationMs: Math.round((performance.now() - started) * 10) / 10,
     };
@@ -526,6 +1082,7 @@ export function createRoomVoice() {
     }
     if (!result?.ok) {
       desired = false;
+      cameraDesired = false;
       return update({ pending: false, status: "Not in voice", error: errors[result?.error] || "Could not join voice. Wait a moment and try again." });
     }
     iceServers = safeIceServers(result.iceServers);
@@ -546,7 +1103,10 @@ export function createRoomVoice() {
       const ready = await request("voice-action", { ...membership, action: "ready", connectionId });
       if (token !== attempt) return;
       if (!ready?.ok) return leave("Failed", "Voice join expired. Try again.");
-      receivePeers({ ...membership, connectionId, ...ready });
+      lastMicTransmitting = null;
+      publishMicState(true);
+      receivePeers({ ...membership, connectionId, cameraCount: state.cameraCount, cameraLimit: state.cameraLimit, ...ready });
+      if (cameraDesired) enableCamera();
     } catch (error) {
       if (token === attempt) leave("Not in voice", captureError(error));
     }
@@ -566,6 +1126,7 @@ export function createRoomVoice() {
 
   function disconnect() {
     desired = false;
+    cameraDesired = false;
     stop("Disconnected");
     detachSignaling();
     socket = scope = null;
@@ -573,8 +1134,10 @@ export function createRoomVoice() {
 
   function suspend() {
     const remember = desired;
+    const resumeCamera = remember && state.joined && Boolean(cameraStream) && !state.cameraPending;
     stop("Disconnected");
     desired = remember;
+    cameraDesired = resumeCamera;
     detachSignaling();
   }
 
@@ -583,13 +1146,16 @@ export function createRoomVoice() {
     getSnapshot: () => state,
     connect(connection, { roomId, generation }) {
       const resume = desired && scope?.roomId === roomId && scope.generation === generation;
-      if (connectionId || stream || peers.size || analysis || state.pending) stop("Not in voice");
+      if (connectionId || stream || peers.size || analysis || state.pending || cameraStream) stop("Not in voice");
       detachSignaling();
-      if (!resume) desired = false;
+      if (!resume) { desired = false; cameraDesired = false; }
       socket = connection;
       scope = { roomId, generation };
       attachSignaling();
-      update({ ...empty, muted, deafened, deviceId, pttEnabled, pttKey, pttHeld: false, localSpeaking: false, status: resume ? "Joining voice" : "Not in voice" });
+      update({
+        ...empty, muted, deafened, deviceId, pttEnabled, pttKey, pttHeld: false, localSpeaking: false,
+        cameraDeviceId, cameraQuality, status: resume ? "Joining voice" : "Not in voice",
+      });
       if (resume) join();
     },
     disconnect, suspend, leave: () => leave(), join,
@@ -626,6 +1192,7 @@ export function createRoomVoice() {
     },
     togglePeerMute(userId) { const previous = volumes.get(userId); volumes.set(userId, { ...previous, muted: !previous?.muted }); applyAudio(); },
     switchMicrophone,
+    enableCamera, disableCamera, selectCamera, setCameraQuality, flipCamera,
     async getDiagnostics() {
       const rows = await Promise.all([...peers.values()].filter(alive).map(peerDiagnostics));
       return rows.filter(Boolean);
