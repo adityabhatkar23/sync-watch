@@ -7,13 +7,14 @@ const { serverNow } = require("./clock");
 const { createRateLimit } = require("./rateLimit");
 const { randomUUID } = require("crypto");
 const { registerVoiceHandlers, leaveVoice } = require("./voice");
+const { parseIceConfig } = require("./ice");
 
 const maxAccounts = 32;
 const maxTabsPerAccount = 4;
 const maxAccountRecords = 128;
 const recoveryWindow = 120000;
 
-function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
+function createRoomManager(io, { limitRoomCreation, limitRoomJoin }, { ice = parseIceConfig({}) } = {}) {
   const rooms = {};
   const limitManagement = createRateLimit(10, 10000);
 
@@ -106,7 +107,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }) {
     registerMediaHandler(socket, rooms, io);
     registerReadinessHandler(socket, rooms, io);
     registerChatHandler(socket, rooms, io);
-    registerVoiceHandlers(socket, rooms, io);
+    registerVoiceHandlers(socket, rooms, io, ice);
 
     socket.on("room-action", (...args) => {
       const acknowledge = args.pop();

@@ -1,6 +1,7 @@
 const { readFileSync } = require("fs");
 const { isIP } = require("net");
 const { checkServerIdentity } = require("tls");
+const { parseIceConfig } = require("./ice");
 require("dotenv").config();
 
 function loadConfig(env = process.env) {
@@ -72,6 +73,7 @@ function loadConfig(env = process.env) {
     clientOrigin,
     database: { connectionString: databaseURL.toString(), ssl: databaseSSL },
     trustProxy,
+    ice: parseIceConfig(env),
     cookieOptions: {
       httpOnly: true,
       secure: secureCookies,

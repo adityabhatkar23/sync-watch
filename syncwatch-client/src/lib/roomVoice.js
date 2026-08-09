@@ -24,9 +24,24 @@ function captureError(error) {
   if (error?.name === "NotReadableError" || error?.name === "AbortError") return "Microphone is busy or unavailable. Close other microphone apps and try again.";
   return "Could not capture microphone audio. Check your microphone and try again.";
 }
+function safeIceServers(value) {
+  if (!Array.isArray(value) || value.length > 4) return [];
+  return value.flatMap((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
+    const urls = typeof entry.urls === "string" ? [entry.urls] : entry.urls;
+    if (!Array.isArray(urls) || !urls.length || urls.length > 8 ||
+      !urls.every((url) => typeof url === "string" && url.length <= 512 && /^(stuns?:|turns?:)/i.test(url))) return [];
+    const result = { urls };
+    if (typeof entry.username === "string" && entry.username.length <= 256) result.username = entry.username;
+    if (typeof entry.credential === "string" && entry.credential.length <= 512) result.credential = entry.credential;
+    if (result.username && !result.credential || result.credential && !result.username) return [];
+    return [result];
+  });
+}
 
 export function createRoomVoice() {
-  let socket, scope, connectionId, stream;
+  let socket, scope, connectionId, stream, iceServers = [];
+  let desired = false;
   let attempt = 0;
   let sequence = -1;
   let deviceAttempt = 0;
@@ -188,7 +203,7 @@ export function createRoomVoice() {
     }
   }
 
-  function leave(message = "Not in voice", error = "") {
+  function stop(message = "Not in voice", error = "") {
     attempt++;
     deviceAttempt++;
     detachPtt();
@@ -197,6 +212,7 @@ export function createRoomVoice() {
     localSpeaking = false;
     const previous = connectionId;
     connectionId = null;
+    iceServers = [];
     sequence = -1;
     for (const peer of peers.values()) closePeer(peer);
     peers.clear();
@@ -205,6 +221,11 @@ export function createRoomVoice() {
     if (previous && socket?.connected) request("voice-action", { ...scope, action: "leave", connectionId: previous });
     navigator.mediaDevices?.removeEventListener("devicechange", listDevices);
     update({ ...empty, muted, deafened, deviceId, pttEnabled, pttKey, pttHeld: false, localSpeaking: false, status: message, error });
+  }
+
+  function leave(message = "Not in voice", error = "") {
+    desired = false;
+    stop(message, error);
   }
 
   function applyAudio() {
@@ -335,8 +356,7 @@ export function createRoomVoice() {
   }
 
   function addPeer(info) {
-    // shortcut: STUN cannot cross every NAT; add authenticated TURN when relay infrastructure is available.
-    const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
+    const pc = new RTCPeerConnection({ iceServers: iceServers.map((entry) => ({ ...entry, urls: Array.isArray(entry.urls) ? [...entry.urls] : entry.urls })) });
     const peer = { ...info, pc, queue: [], ice: [], running: false, closed: false, status: "Connecting", sentIce: 0, receivedIce: 0, createdAt: Date.now(), connectedAt: 0 };
     peers.set(info.connectionId, peer);
     for (const track of stream.getAudioTracks()) pc.addTrack(track, stream);
@@ -496,6 +516,7 @@ export function createRoomVoice() {
     if (!socket?.connected || !scope || state.joined || state.pending) return;
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) return update({ error: "Microphone access requires a secure HTTPS connection or localhost." });
     if (!window.RTCPeerConnection) return update({ error: "This browser does not support voice calls." });
+    desired = true;
     const token = ++attempt, membership = scope, connection = socket;
     update({ pending: true, error: "", status: "Joining voice" });
     const result = await request("voice-action", { ...membership, action: "join" }, connection);
@@ -503,7 +524,11 @@ export function createRoomVoice() {
       if (result?.ok) request("voice-action", { ...membership, action: "leave", connectionId: result.connectionId }, connection);
       return;
     }
-    if (!result?.ok) return update({ pending: false, status: "Not in voice", error: errors[result?.error] || "Could not join voice. Wait a moment and try again." });
+    if (!result?.ok) {
+      desired = false;
+      return update({ pending: false, status: "Not in voice", error: errors[result?.error] || "Could not join voice. Wait a moment and try again." });
+    }
+    iceServers = safeIceServers(result.iceServers);
     connectionId = result.connectionId;
     update({ status: "Waiting for microphone" });
     try {
@@ -527,27 +552,47 @@ export function createRoomVoice() {
     }
   }
 
-  function disconnect() {
-    leave("Disconnected");
+  function detachSignaling() {
     socket?.off("voice-peers", receivePeers);
     socket?.off("voice-signal", receiveSignal);
     socket?.off("voice-ended", ended);
+  }
+
+  function attachSignaling() {
+    socket.on("voice-peers", receivePeers);
+    socket.on("voice-signal", receiveSignal);
+    socket.on("voice-ended", ended);
+  }
+
+  function disconnect() {
+    desired = false;
+    stop("Disconnected");
+    detachSignaling();
     socket = scope = null;
+  }
+
+  function suspend() {
+    const remember = desired;
+    stop("Disconnected");
+    desired = remember;
+    detachSignaling();
   }
 
   return {
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     getSnapshot: () => state,
     connect(connection, { roomId, generation }) {
-      disconnect();
+      const resume = desired && scope?.roomId === roomId && scope.generation === generation;
+      if (connectionId || stream || peers.size || analysis || state.pending) stop("Not in voice");
+      detachSignaling();
+      if (!resume) desired = false;
       socket = connection;
       scope = { roomId, generation };
-      socket.on("voice-peers", receivePeers);
-      socket.on("voice-signal", receiveSignal);
-      socket.on("voice-ended", ended);
-      update({ ...empty, muted, deafened, deviceId, pttEnabled, pttKey, pttHeld: false, localSpeaking: false });
+      attachSignaling();
+      update({ ...empty, muted, deafened, deviceId, pttEnabled, pttKey, pttHeld: false, localSpeaking: false, status: resume ? "Joining voice" : "Not in voice" });
+      if (resume) join();
     },
-    disconnect, leave: () => leave(), join,
+    disconnect, suspend, leave: () => leave(), join,
     toggleMute() {
       muted = !muted;
       if (muted) pttHeld = false;

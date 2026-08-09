@@ -58,7 +58,7 @@ export const useVideoSync = () => {
     }
 
     function onDisconnect() {
-      roomVoice.disconnect();
+      roomVoice.suspend();
       roomChat.disconnect();
       stopClockSync();
       resetPlayback();
@@ -110,6 +110,7 @@ export const useVideoSync = () => {
     function onRoomError({ message }) {
       activeRoomRef.current = "";
       onDisconnect();
+      roomVoice.disconnect();
       roomChat.clear();
       setJoined(false);
       setRoomId("");

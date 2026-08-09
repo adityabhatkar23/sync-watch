@@ -4,6 +4,7 @@ const { requireSocketOrigin } = require("../middleware/origin");
 const { createRoomManager } = require("./rooms");
 const { registerPlaybackHandlers } = require("./playback");
 const { registerClockHandlers } = require("./clock");
+const { parseIceConfig } = require("./ice");
 
 function createSocketServer(server, { config, session, limits }) {
   const { clientOrigin } = config;
@@ -16,7 +17,7 @@ function createSocketServer(server, { config, session, limits }) {
   io.engine.use(requireSocketOrigin(clientOrigin));
   io.use(socketAuthMiddleware);
 
-  const { rooms, registerRoomHandlers, leaveAllRooms } = createRoomManager(io, limits);
+  const { rooms, registerRoomHandlers, leaveAllRooms } = createRoomManager(io, limits, { ice: config.ice || parseIceConfig({}) });
   io.on("connection", (socket) => {
     const { id: userId, username } = socket.user;
     socket.join(socket.data.sessionKey);

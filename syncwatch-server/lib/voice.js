@@ -1,6 +1,7 @@
 const { randomUUID } = require("crypto");
 const { createRateLimit } = require("./rateLimit");
 const { isValidRoomId } = require("./roomCode");
+const { buildIceServers } = require("./ice");
 
 const limitActions = createRateLimit(20, 10000);
 const limitSignals = createRateLimit(160, 10000);
@@ -45,7 +46,7 @@ function newPair(voice, a, b, attempts = 0) {
   return pair;
 }
 
-function registerVoiceHandlers(socket, rooms, io) {
+function registerVoiceHandlers(socket, rooms, io, ice) {
   const userId = socket.user.id;
   function scope(payload) {
     if (!object(payload) || !isValidRoomId(payload.roomId) || !identity(payload.generation)) return null;
@@ -73,7 +74,7 @@ function registerVoiceHandlers(socket, rooms, io) {
       voice.members.set(socket.id, member);
       member.timer = setTimeout(() => leaveVoice(io, roomId, room, socket.id), 45000);
       member.timer.unref();
-      return acknowledge({ ok: true, connectionId: member.id });
+      return acknowledge({ ok: true, connectionId: member.id, iceServers: buildIceServers(ice, userId) });
     }
     if (!member || member.id !== connectionId) return reject("stale-connection");
     if (action === "leave") {
