@@ -1,6 +1,7 @@
 import { memo, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Clock3, Lock, LockOpen, MessageSquare, Pencil, Reply, RotateCcw, Send, SmilePlus, Star, Trash2, User, UserMinus, Users, Video, X } from "lucide-react";
+import { Clock3, Lock, LockOpen, Pencil, Reply, RotateCcw, SmilePlus, Star, Trash2, User, UserMinus, X } from "lucide-react";
 import { VoiceControls } from "./VoiceControls";
+import { PixelIcon } from "./PixelChrome";
 import { matchLabels, readinessLabels } from "../lib/roomLabels";
 import { clock } from "../lib/movieTime";
 
@@ -8,9 +9,9 @@ const messageTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute
 
 function MemberName({ name, own, role }) {
   return (
-    <span className="min-w-0 font-semibold">
-      <bdi>{name}</bdi>{own && <span className="text-ice-blue"> (you)</span>}
-      {role === "host" && <span className="ml-1 inline-flex items-center gap-1 text-ice-blue"><Star size={12} fill="currentColor" />Host</span>}
+    <span className="member-name">
+      <bdi>{name}</bdi>{own && <span className="member-you"> (you)</span>}
+      {role === "host" && <span className="member-role"><Star size={12} fill="currentColor" />Host</span>}
     </span>
   );
 }
@@ -23,8 +24,8 @@ function availableTime(movie, time) {
 
 function Quote({ parent }) {
   return (
-    <blockquote className="min-w-0 truncate border-l-2 border-ice-blue pl-2 text-xs text-zinc-300">
-      {!parent || parent.deleted ? "Message unavailable" : <><bdi className="font-semibold">{parent.name}</bdi> · <bdi>{parent.text}</bdi></>}
+    <blockquote className="chat-quote">
+      {!parent || parent.deleted ? "Message unavailable" : <><bdi className="quote-name">{parent.name}</bdi> · <bdi>{parent.text}</bdi></>}
     </blockquote>
   );
 }
@@ -82,16 +83,16 @@ function MessageActions({ chat, message, userId, connected, canReply, input, isH
     </button>;
   });
   return (
-    <div onKeyDown={(event) => {
+    <div className="chat-message-body" onKeyDown={(event) => {
       if (event.key !== "Escape" || !mode || event.nativeEvent.isComposing || event.keyCode === 229) return;
       event.stopPropagation();
       event.preventDefault();
       if (!busy) dismiss();
     }}>
       {editing ? (
-        <textarea ref={editor} className="mt-1 w-full resize-none border border-ice-blue p-1" rows={3} dir="auto"
+        <textarea ref={editor} className="chat-edit-input" rows={3} dir="auto"
           aria-label="Edit message text" maxLength={4001} readOnly={busy} value={draft} onChange={(event) => setDraft(event.target.value)} />
-      ) : <p dir="auto" className="mt-0.5 whitespace-pre-wrap">{message.text}</p>}
+      ) : <p dir="auto" className="chat-text">{message.text}</p>}
       <div className="message-actions">
         <button type="button" aria-label="Reply to message" disabled={!canReply || disabled} onClick={() => {
           trigger.current = null;
@@ -116,37 +117,37 @@ function MessageActions({ chat, message, userId, connected, canReply, input, isH
         </>}
         {!mode && reactions}
       </div>
-      {mode && <div className="message-actions">
+      {mode && <div className="message-actions message-actions-open">
         {mode === "react" ? reactions : <>
-          {editing && <span className={length > 2000 ? "text-red-300" : "text-zinc-300"}>{length}/2000</span>}
-          <button type="button" className="font-semibold text-ice-blue" disabled={disabled || (editing && (!draft.trim() || length > 2000))}
+          {editing && <span className={length > 2000 ? "message-error" : "message-count"}>{length}/2000</span>}
+          <button type="button" className="accent-action" disabled={disabled || (editing && (!draft.trim() || length > 2000))}
             onClick={() => apply(editing ? { action: "edit", version, text: draft } : { action: "delete", version })}>
             {editing ? "Save edit" : "Confirm delete"}
           </button>
         </>}
         <button type="button" ref={cancel} disabled={busy} onClick={dismiss}>Cancel</button>
       </div>}
-      {error && <p role="alert" className="text-xs text-red-300">{error}</p>}
+      {error && <p role="alert" className="message-error">{error}</p>}
     </div>
   );
 }
 
 const ChatMessage = memo(function ChatMessage({ message, parent, userId, chat, connected, canReply, input, isHost, movie }) {
   const { name, type, timestamp, role } = message;
-  const time = <time className="shrink-0 text-xs tabular-nums text-zinc-300" dateTime={new Date(timestamp).toISOString()}>{messageTime.format(timestamp)}</time>;
+  const time = <time className="chat-time" dateTime={new Date(timestamp).toISOString()}>{messageTime.format(timestamp)}</time>;
   if (type !== "text") return (
-    <p className="flex justify-between gap-2 text-xs text-zinc-300">
+    <p className="chat-system">
       <span><bdi>{name}</bdi> {type === "join" ? "joined" : "left"} the room</span>{time}
     </p>
   );
   return (
-    <div>
-      <div className="flex items-baseline justify-between gap-2 text-xs">
+    <div className="chat-message">
+      <div className="chat-message-head">
         <MemberName name={name} own={message.userId === userId} role={role} />
-        {message.edited && <span className="text-zinc-300">Edited</span>}{time}
+        {message.edited && <span className="chat-edited">Edited</span>}{time}
       </div>
       {message.replyTo && <Quote parent={parent} />}
-      {message.deleted ? <p className="text-xs italic text-zinc-300">Message deleted</p> :
+      {message.deleted ? <p className="chat-deleted">Message deleted</p> :
         <MessageActions chat={chat} message={message} userId={userId} connected={connected} canReply={canReply} input={input}
           isHost={isHost} movie={movie} />}
     </div>
@@ -193,20 +194,20 @@ function Composer({ chat, userId, outgoing, connected, input, replyTo, parent, m
   }
 
   return (
-    <form className="border-t border-accent-white/30 p-3" onSubmit={submit} onKeyDown={(event) => {
+    <form className="composer" onSubmit={submit} onKeyDown={(event) => {
       if (event.key !== "Escape" || !replyTo || pending || event.nativeEvent.isComposing || event.keyCode === 229) return;
       event.stopPropagation();
       event.preventDefault();
       cancelReply();
     }}>
-      {replyTo && <div className="mb-1 flex items-center justify-between gap-1">
+      {replyTo && <div className="composer-reply">
         <Quote parent={parent} />
-        <button type="button" aria-label="Cancel reply" className="shrink-0 p-1.5 hover:text-ice-blue" disabled={Boolean(pending)}
+        <button type="button" aria-label="Cancel reply" className="composer-cancel" disabled={Boolean(pending)}
           onClick={cancelReply}><X size={16} /></button>
       </div>}
-      <div className="flex items-end gap-2">
+      <div className="composer-row">
         <textarea ref={input} rows={2} aria-label="Chat message" aria-describedby="chat-help" placeholder="Message the room…"
-          className="min-w-0 flex-1 resize-none border border-accent-white/50 p-2" dir="auto" maxLength={4001}
+          className="composer-input" dir="auto" maxLength={4001}
           value={text} readOnly={Boolean(pending)} onBlur={() => chat.setTyping(false)} onChange={(event) => {
             editDraft();
             setDraft(event.target.value);
@@ -214,27 +215,29 @@ function Composer({ chat, userId, outgoing, connected, input, replyTo, parent, m
           }} onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) submit(event);
           }} />
-        <button type="submit" className="grid size-10 shrink-0 place-items-center bg-ice-blue font-bold text-near-black enabled:hover:bg-accent-white"
+        <button type="submit" className="composer-send primary-room"
           disabled={disabled} aria-label={outgoing?.error ? "Retry message" : "Send message"}>
-          {outgoing?.error ? <RotateCcw size={18} /> : <Send size={18} />}
+          {outgoing?.error ? <RotateCcw size={16} /> : "Send"}
         </button>
       </div>
-      <button type="button" className="mt-1 flex min-h-7 items-center gap-1 text-xs text-ice-blue enabled:hover:bg-deep-navy"
-        aria-label={time ? "Remove movie time" : "Attach current movie time"} disabled={pending || (!time && (!connected || !movie))}
-        onClick={() => {
-          const position = time ? null : movie.position();
-          if (!time && !position) return setTimeError(true);
-          editDraft();
-          setAttached(position);
-          input.current.focus({ preventScroll: true });
-        }}>
-        <Clock3 size={14} /> {time ? <><span className="movie-time">{clock(time.seconds)}</span><X size={14} /></> : "Attach current movie time"}
-      </button>
-      <div id="chat-help" className="mt-1 flex justify-between gap-2 text-xs text-zinc-300">
-        <span>Shift+Enter for a new line</span>
-        <span className={length > 2000 ? "text-red-300" : "tabular-nums"}>{length}/2000</span>
+      <div className="composer-tools">
+        <button type="button" className="composer-time"
+          aria-label={time ? "Remove movie time" : "Attach current movie time"} disabled={pending || (!time && (!connected || !movie))}
+          onClick={() => {
+            const position = time ? null : movie.position();
+            if (!time && !position) return setTimeError(true);
+            editDraft();
+            setAttached(position);
+            input.current.focus({ preventScroll: true });
+          }}>
+          <Clock3 size={13} /> {time ? <><span className="movie-time">{clock(time.seconds)}</span><X size={14} /></> : "Attach movie time"}
+        </button>
       </div>
-      <p role="status" className="mt-1 text-xs text-ice-blue empty:hidden">
+      <div id="chat-help" className="composer-help">
+        <span>Shift+Enter for a new line</span>
+        <span className={length > 2000 ? "message-error" : "composer-count"}>{length}/2000</span>
+      </div>
+      <p role="status" className="composer-status">
         {pending ? "Sending…" : unavailable || timeError ? "Movie time unavailable." : outgoing?.expired ? `${outgoing.error} Edit to start a new message.` :
           outgoing?.error ? `${outgoing.error} Retry or edit your message.` : length > 2000 ? "Message exceeds 2,000 characters." : ""}
       </p>
@@ -257,7 +260,7 @@ function ParticipantActions({ id, name, disabled, manage }) {
   }
 
   return (
-    <div className="message-actions" onKeyDown={(event) => {
+    <div className="message-actions participant-actions" onKeyDown={(event) => {
       if (!confirming || event.key !== "Escape") return;
       event.stopPropagation();
       cancelRemoval();
@@ -267,8 +270,8 @@ function ParticipantActions({ id, name, disabled, manage }) {
       <button type="button" ref={trigger} aria-label={`Remove ${name}`} aria-expanded={confirming} disabled={disabled}
         onClick={() => setConfirming(!confirming)}><UserMinus size={14} />Remove</button>
       {confirming && <>
-        <p className="w-full">Remove <bdi>{name}</bdi> from all tabs? They can’t rejoin this room.</p>
-        <button type="button" aria-label={`Confirm removal of ${name}`} className="text-ice-blue" disabled={disabled}
+        <p className="participant-confirm">Remove <bdi>{name}</bdi> from all tabs? They can’t rejoin this room.</p>
+        <button type="button" aria-label={`Confirm removal of ${name}`} className="accent-action" disabled={disabled}
           onClick={() => {
             setConfirming(false);
             manage("remove", id);
@@ -284,7 +287,7 @@ function Participants({ readiness, userId, chat, isHost, connected }) {
   const [feedback, setFeedback] = useState("");
   const list = useRef(null);
 
-  if (!readiness) return <p className="p-3 text-zinc-300">Waiting for room status…</p>;
+  if (!readiness) return <p className="people-empty">Waiting for room status…</p>;
   const { locked, hostEpoch, participants, reconnecting } = readiness;
   const disabled = busy || !connected;
 
@@ -298,30 +301,32 @@ function Participants({ readiness, userId, chat, isHost, connected }) {
   }
 
   return (
-    <>
-    <div className="message-actions mx-3 justify-between">
-      <span role="status" className="flex items-center gap-1">
-        {locked ? <Lock size={13} /> : <LockOpen size={13} />}{locked ? "Room locked" : "Room open"}
-      </span>
-      {isHost && <button type="button" className="text-ice-blue" disabled={disabled}
-        onClick={() => manage(locked ? "unlock" : "lock")}>{locked ? "Unlock room" : "Lock room"}</button>}
+    <div className="people-panel">
+      <div className="people-toolbar">
+        <span role="status" className="people-lock">
+          {locked ? <Lock size={13} /> : <LockOpen size={13} />}{locked ? "Room locked" : "Room open"}
+        </span>
+        {isHost && <button type="button" disabled={disabled}
+          onClick={() => manage(locked ? "unlock" : "lock")}>{locked ? "Unlock room" : "Lock room"}</button>}
+      </div>
+      <p role="status" className="people-feedback">{feedback}</p>
+      <ul ref={list} className="people-list room-scroll" aria-label="Room participants" tabIndex={0}>
+        {[...participants, ...reconnecting].map(({ id, name, role, status, match, connected: online }) => (
+          <li key={id} className="person-row">
+            <div className="person-head">
+              <MemberName name={name} role={role} own={id === userId} />
+              {role === "viewer" && <span className="person-role"><User size={12} />Viewer</span>}
+            </div>
+            <p className="person-meta">{online ? "Connected" : "Disconnected"}
+              {status && <span className="person-ready"> · {readinessLabels[status]}</span>}
+            </p>
+            {matchLabels[match] && <p className="person-match">{matchLabels[match]}</p>}
+            {isHost && online && id !== userId && role === "viewer" &&
+              <ParticipantActions id={id} name={name} disabled={disabled} manage={manage} />}
+          </li>
+        ))}
+      </ul>
     </div>
-    <p role="status" className="px-3 text-xs text-ice-blue empty:hidden">{feedback}</p>
-    <ul ref={list} className="room-scroll divide-y divide-accent-white/20" aria-label="Room participants" tabIndex={0}>
-      {[...participants, ...reconnecting].map(({ id, name, role, status, match, connected: online }) => (
-        <li key={id} className="py-2">
-          <MemberName name={name} role={role} own={id === userId} />
-          {role === "viewer" && <span className="ml-1 inline-flex items-center gap-1 text-xs text-zinc-300"><User size={12} />Viewer</span>}
-          <p className="mt-1 text-xs text-zinc-300">{online ? "Connected" : "Disconnected"}
-            {status && <span className="text-ice-blue"> · {readinessLabels[status]}</span>}
-          </p>
-          {matchLabels[match] && <p className="text-xs text-zinc-300">{matchLabels[match]}</p>}
-          {isHost && online && id !== userId && role === "viewer" &&
-            <ParticipantActions id={id} name={name} disabled={disabled} manage={manage} />}
-        </li>
-      ))}
-    </ul>
-    </>
   );
 }
 
@@ -389,46 +394,49 @@ export function RoomChat({ chat, voice, userId, readiness, isHost, movie, open, 
   }
 
   return (
-    <>
-      <aside className="side room-panel" id="room-panel" ref={panel} tabIndex={-1} hidden={!open} aria-label="Room chat and participants"
-        onKeyDown={handleKeys} onKeyUp={(event) => event.stopPropagation()}>
-        <div className="room-views">
-          <button type="button" aria-pressed={!participants} onClick={() => setParticipants(false)}><MessageSquare size={15} />Chat</button>
-          <button type="button" aria-pressed={participants} onClick={() => { chat.setTyping(false); setParticipants(true); }}>
-            <Users size={15} />Participants{readiness && ` (${readiness.participants.length})`}
-          </button>
-          <button type="button" className="ml-auto" aria-label="Close chat" onClick={close}><X size={18} /></button>
-        </div>
-        <VoiceControls voice={voice} connected={connected} />
-        <div className="flex gap-2 px-3 pt-2 text-xs text-zinc-300">
-          <p role="status">{connected ? "Connected" : "Disconnected · Waiting to rejoin"}</p>
-          <p role="status" aria-label="Typing indicator" className="flex min-w-0 gap-1 text-ice-blue">
-            {writers.length > 0 && <>
-              <bdi className="truncate">{writers[0].name}</bdi>
-              <span className="shrink-0">{writers.length === 1 ? "is typing…" : `+ ${writers.length - 1} typing…`}</span>
-            </>}
-          </p>
-        </div>
-        {open && participants && <Participants key={`${generation}:${readiness?.hostEpoch}`} readiness={readiness}
-          userId={userId} chat={chat} isHost={isHost} connected={connected} />}
-        <div hidden={participants} className="flex min-h-0 flex-1 flex-col">
-          <div className="room-scroll" ref={log} role="log" aria-label="Chat messages" tabIndex={0}
-            onScroll={({ currentTarget }) => {
-              nearBottom.current = currentTarget.scrollHeight - currentTarget.scrollTop - currentTarget.clientHeight <= 48;
-            }}>
-            <div className="space-y-3">
-              {evictedThrough > 0 && <p className="text-xs text-zinc-300">Older messages are no longer available.</p>}
-              {!messages.length && <p className="text-zinc-300">No messages yet.</p>}
-              {messages.map((message) => <ChatMessage key={message.id} message={message} parent={byId.get(message.replyTo)}
-                userId={userId} chat={chat} connected={connected} canReply={!outgoing} input={input} isHost={isHost}
-                movie={message.movieTime && movie} />)}
-            </div>
-            <div ref={end} className="h-px" />
+    <aside className="side room-panel" id="room-panel" ref={panel} tabIndex={-1} hidden={!open} aria-label="Room chat and participants"
+      onKeyDown={handleKeys} onKeyUp={(event) => event.stopPropagation()}>
+      <div className="win-title room-panel-title">
+        <span>Room</span>
+        <button type="button" className="quiet" onClick={close}>Close panel</button>
+      </div>
+      <div className="room-views" role="group" aria-label="Room panel tabs">
+        <button type="button" className={!participants ? "on" : ""} aria-pressed={!participants} onClick={() => setParticipants(false)}>
+          <PixelIcon name="chat" />Chat
+        </button>
+        <button type="button" className={participants ? "on" : ""} aria-pressed={participants} onClick={() => { chat.setTyping(false); setParticipants(true); }}>
+          <PixelIcon name="people" />People{readiness && ` (${readiness.participants.length})`}
+        </button>
+      </div>
+      <VoiceControls voice={voice} connected={connected} />
+      <div className="room-connection">
+        <p role="status">{connected ? "Connected" : "Disconnected · Waiting to rejoin"}</p>
+        <p role="status" aria-label="Typing indicator" className="typing-indicator">
+          {writers.length > 0 && <>
+            <bdi>{writers[0].name}</bdi>
+            <span>{writers.length === 1 ? "is typing…" : `+ ${writers.length - 1} typing…`}</span>
+          </>}
+        </p>
+      </div>
+      {open && participants && <Participants key={`${generation}:${readiness?.hostEpoch}`} readiness={readiness}
+        userId={userId} chat={chat} isHost={isHost} connected={connected} />}
+      <div hidden={participants} className="chat-view">
+        <div className="room-scroll chat-log" ref={log} role="log" aria-label="Chat messages" tabIndex={0}
+          onScroll={({ currentTarget }) => {
+            nearBottom.current = currentTarget.scrollHeight - currentTarget.scrollTop - currentTarget.clientHeight <= 48;
+          }}>
+          <div className="chat-messages">
+            {evictedThrough > 0 && <p className="chat-notice">Older messages are no longer available.</p>}
+            {!messages.length && <p className="chat-notice">No messages yet.</p>}
+            {messages.map((message) => <ChatMessage key={message.id} message={message} parent={byId.get(message.replyTo)}
+              userId={userId} chat={chat} connected={connected} canReply={!outgoing} input={input} isHost={isHost}
+              movie={message.movieTime && movie} />)}
           </div>
-          <Composer key={`${roomId}:${generation}`} chat={chat} userId={userId} outgoing={outgoing} connected={connected}
-            input={input} replyTo={replyTo} parent={byId.get(replyTo)} movie={movie} />
+          <div ref={end} className="chat-end" />
         </div>
-      </aside>
-    </>
+        <Composer key={`${roomId}:${generation}`} chat={chat} userId={userId} outgoing={outgoing} connected={connected}
+          input={input} replyTo={replyTo} parent={byId.get(replyTo)} movie={movie} />
+      </div>
+    </aside>
   );
 }
