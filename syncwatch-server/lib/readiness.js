@@ -3,7 +3,8 @@ const { createRateLimit } = require("./rateLimit");
 
 const priority = ["no-file", "loading", "checking", "error", "blocked", "buffering", "warning", "ready"];
 
-function statusOf(media) {
+function statusOf(media, shared) {
+  if (shared) return shared === "loading" ? "loading" : shared;
   if (!media) return "no-file";
   if (media.status !== "ready") return media.status || "loading";
   if (media.result === "checking") return "checking";
@@ -15,21 +16,28 @@ function queueReadiness(io, roomId, room) {
   room.readinessTimer = setTimeout(() => {
     room.readinessTimer = null;
     const users = new Map();
+    const sharedKind = room.mediaSource?.source?.kind && room.mediaSource.source.kind !== "local"
+      ? room.mediaSource.source.kind : null;
     for (const [id, userId] of Object.entries(room.users)) {
       const media = room.media.get(id);
-      const status = statusOf(media);
-      if (priority.indexOf(status) > priority.indexOf(users.get(userId)?.status)) {
+      const record = sharedKind ? room.sourceMedia?.get(id) : null;
+      const shared = sharedKind
+        ? record?.sourceRevision === room.mediaSource.revision ? record.status : "loading"
+        : null;
+      const status = statusOf(media, shared);
+      const previous = users.get(userId);
+      if (priority.indexOf(status) > priority.indexOf(previous?.status)) {
         users.set(userId, {
           id: userId, role: userId === room.hostUserId ? "host" : "viewer",
           name: room.names[id], connected: true, status,
-          ...((status === "ready" || status === "warning") && { match: media.result }),
+          ...(!sharedKind && (status === "ready" || status === "warning") && { match: media.result }),
         });
       }
     }
     const participants = Array.from(users.values());
     const reconnecting = Array.from(room.recovery, ([id, { name }]) => ({ id, name, role: "viewer", connected: false }));
     const { hostEpoch } = room.state;
-    const summary = JSON.stringify([hostEpoch, room.locked, participants, reconnecting]);
+    const summary = JSON.stringify([hostEpoch, room.locked, room.mediaSource?.revision, participants, reconnecting]);
     if (room.lastReadiness === summary) return;
     room.lastReadiness = summary;
     const ready = participants.filter(({ status }) => status === "ready" || status === "warning").length;

@@ -13,6 +13,7 @@ function getPlaybackState(state, roomId, generation, now = serverNow()) {
     revision: state.revision,
     generation,
     hostEpoch: state.hostEpoch,
+    sourceRevision: state.sourceRevision || 0,
     roomId,
   };
 }
@@ -79,13 +80,17 @@ function registerPlaybackHandlers(socket, rooms, io) {
     if (!room || socket.data.roomId !== roomId || !socket.rooms.has(roomId) ||
       room.users[socket.id] !== socket.user.id || socket.user.id !== room.hostUserId) return;
 
-    const legacy = !["generation", "hostEpoch", "sequence"].some((key) => Object.hasOwn(payload, key));
+    const legacy = !["generation", "hostEpoch", "sequence", "sourceRevision"].some((key) => Object.hasOwn(payload, key));
     if (legacy) {
-      if (versionedPlayback || room.state.hostEpoch !== 0) return;
+      if (versionedPlayback || room.state.hostEpoch !== 0 || (room.state.sourceRevision || 0) !== 0) return;
       rememberGeneration(roomId, room.generation);
       if (legacyGenerations.get(roomId) !== room.generation) return;
-    } else if (payload.generation !== room.generation || payload.hostEpoch !== room.state.hostEpoch ||
-      !Number.isSafeInteger(payload.sequence) || payload.sequence <= (room.commandSequences[socket.id] || 0)) return;
+    } else {
+      if (payload.generation !== room.generation || payload.hostEpoch !== room.state.hostEpoch ||
+        !Number.isSafeInteger(payload.sequence) || payload.sequence <= (room.commandSequences[socket.id] || 0)) return;
+      const expectedSource = room.state.sourceRevision || 0;
+      if (payload.sourceRevision === undefined ? expectedSource !== 0 : payload.sourceRevision !== expectedSource) return;
+    }
 
     // Another host tab can start the room before its update reaches the resume prompt.
     if (payload.resume === true && room.state.revision !== 0) {

@@ -8,6 +8,7 @@ const { createRateLimit } = require("./rateLimit");
 const { randomUUID } = require("crypto");
 const { registerVoiceHandlers, leaveVoice } = require("./voice");
 const { parseIceConfig } = require("./ice");
+const { registerMediaSourceHandler } = require("./mediaSource");
 
 const maxAccounts = 32;
 const maxTabsPerAccount = 4;
@@ -25,6 +26,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }, { ice = par
     room.state.updatedAt = snapshot.updatedAt;
     room.state.hostEpoch++;
     room.state.revision++;
+    room.sourceMedia.clear();
     const { hostEpoch } = room.state;
     for (const [socketId, memberId] of Object.entries(room.users)) {
       io.to(socketId).emit("host-info", { isHost: memberId === userId, hostEpoch, generation: room.generation, roomId });
@@ -53,6 +55,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }, { ice = par
     delete room.names[socket.id];
     delete room.commandSequences[socket.id];
     room.media.delete(socket.id);
+    room.sourceMedia.delete(socket.id);
     socket.leave(roomId);
     if (socket.data.roomId === roomId) delete socket.data.roomId;
     stopTyping(io, roomId, room, socket.id);
@@ -106,6 +109,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }, { ice = par
     const name = typeof username === "string" && username ? username.slice(0, 64) : "Participant";
     registerMediaHandler(socket, rooms, io);
     registerReadinessHandler(socket, rooms, io);
+    registerMediaSourceHandler(socket, rooms, io);
     registerChatHandler(socket, rooms, io);
     registerVoiceHandlers(socket, rooms, io, ice);
 
@@ -179,12 +183,19 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }, { ice = par
         commandSequences: {},
         media: new Map(),
         mediaSequence: 0,
-        state: { currentTime: 0, isPlaying: false, playbackRate: 1, updatedAt: serverNow(), revision: 0, hostEpoch: 0 },
+        sourceMedia: new Map(),
+        mediaSource: { revision: 0, source: { kind: "local" }, updatedAt: serverNow() },
+        state: { currentTime: 0, isPlaying: false, playbackRate: 1, updatedAt: serverNow(), revision: 0, hostEpoch: 0, sourceRevision: 0 },
       };
 
       socket.emit("host-info", { isHost: true, hostEpoch: 0, generation: rooms[roomId].generation, roomId });
       socket.emit("sync-video", getPlaybackState(rooms[roomId].state, roomId, rooms[roomId].generation));
       socket.emit("room-created", { roomId, generation: rooms[roomId].generation, hostEpoch: 0 });
+      socket.emit("media-source", {
+        roomId, generation: rooms[roomId].generation, hostEpoch: 0,
+        revision: rooms[roomId].mediaSource.revision, source: rooms[roomId].mediaSource.source,
+        updatedAt: rooms[roomId].mediaSource.updatedAt,
+      });
       sendChatHistory(socket, roomId, rooms[roomId]);
       notifyMembership(io, roomId, rooms[roomId], userId, name, "join");
       queueReadiness(io, roomId, rooms[roomId]);
@@ -232,6 +243,11 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }, { ice = par
 
       socket.emit("sync-video", getPlaybackState(room.state, roomId, room.generation));
       socket.emit("room-created", { roomId, generation: room.generation, hostEpoch: room.state.hostEpoch });
+      socket.emit("media-source", {
+        roomId, generation: room.generation, hostEpoch: room.state.hostEpoch,
+        revision: room.mediaSource.revision, source: room.mediaSource.source,
+        updatedAt: room.mediaSource.updatedAt,
+      });
       sendChatHistory(socket, roomId, room);
       if (firstTab) notifyMembership(io, roomId, room, userId, name, "join");
       // A new tab needs the roster even if its account is already represented.
