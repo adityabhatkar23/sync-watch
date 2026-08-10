@@ -111,9 +111,9 @@ export function PlaybackTimeline({ videoRef, file, enabled, seek, onScrub }) {
           }
         }}>
         <div className="player-rail">
-          {ranges.map((range, index) => <span key={index} className="absolute h-full bg-accent-white/35" style={range} />)}
-          <span className="absolute h-full bg-ice-blue" style={{ width: `${duration ? Math.min(100, shown / duration * 100) : 0}%` }}>
-            {duration > 0 && <span className="absolute right-0 top-1/2 size-3 -translate-y-1/2 translate-x-1/2 bg-ice-blue outline outline-near-black" />}
+          {ranges.map((range, index) => <span key={index} className="player-buffered" style={range} />)}
+          <span className="player-progress" style={{ width: `${duration ? Math.min(100, shown / duration * 100) : 0}%` }}>
+            {duration > 0 && <span className="player-thumb" />}
           </span>
         </div>
         {target !== null && <span className="player-preview" style={{ "--position": `${target / duration * 100}%` }}>
@@ -123,7 +123,7 @@ export function PlaybackTimeline({ videoRef, file, enabled, seek, onScrub }) {
         </span>}
       </div>
       <button type="button" className="player-time" aria-label={remaining ? "Show elapsed time" : "Show remaining time"} onClick={() => setRemaining(!remaining)}>
-        {remaining && duration ? `−${clock(duration - shown)}` : clock(shown)} <span className="text-white/60">/</span> <span className="text-zinc-300">{clock(duration || NaN)}</span>
+        {remaining && duration ? `−${clock(duration - shown)}` : clock(shown)} <span className="player-time-sep">/</span> <span className="player-time-total">{clock(duration || NaN)}</span>
       </button>
     </>
   );

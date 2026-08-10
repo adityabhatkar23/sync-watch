@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { AudioLines, Captions, Maximize, Minimize, Pause, Play, RotateCcw, RotateCw, Settings, Volume1, Volume2, VolumeX } from "lucide-react";
+import { Maximize, Minimize, RotateCcw } from "lucide-react";
 import { MediaSettings } from "./MediaSettings";
 import { PlaybackTimeline } from "./PlaybackTimeline";
+import { PixelIcon } from "./PixelChrome";
 import { clearProgress, currentProgress, resumePosition } from "../lib/mediaPreferences";
 
 const mediaMenus = [
-  ["Subtitles", <Captions />],
-  ["Audio track", <AudioLines />],
-  ["Settings", <Settings />],
+  ["Subtitles", <PixelIcon name="cc" />],
+  ["Audio track", <PixelIcon name="note" />],
+  ["Settings", <PixelIcon name="settings" />],
 ];
 
 export function Control({ label, children, ...props }) {
@@ -34,14 +35,14 @@ function Volume({ videoRef }) {
   }, [videoRef]);
 
   return (
-    <div className="player-volume flex items-center">
+    <div className="player-volume">
       <Control label={muted ? "Unmute" : "Mute"} onClick={() => {
         const video = videoRef.current;
         if (!video.volume) video.volume = 0.5;
         video.muted = !muted;
-      }}>{muted ? <VolumeX /> : volume < 0.5 ? <Volume1 /> : <Volume2 />}</Control>
+      }}><PixelIcon name={muted ? "voloff" : "vol"} /></Control>
       <input type="range" aria-label="Volume" min="0" max="100" value={muted ? 0 : Math.round(volume * 100)}
-        className="w-20 cursor-pointer accent-ice-blue" onChange={(event) => {
+        onChange={(event) => {
           videoRef.current.volume = Number(event.target.value) / 100;
           videoRef.current.muted = false;
         }} />
@@ -233,34 +234,34 @@ export function PlayerControls({ videoRef, playerRef, media, isHost, resumeHost,
   const feedback = error || (fullscreen && playbackError) || media.error || subtitles.error;
   const status = media.loading || (waiting && "Buffering…");
   return (
-    <div className="player-overlay absolute inset-0 overflow-hidden text-accent-white" data-visible={visible} data-scrubbing={scrubbing}>
-      <div className="absolute inset-0" onPointerDownCapture={() => { revealOnly.current = !visible; }}
+    <div className="player-overlay" data-visible={visible} data-scrubbing={scrubbing}>
+      <div className="player-click-layer" onPointerDownCapture={() => { revealOnly.current = !visible; }}
         onClick={() => {
           if (menu) closeMenu();
           else if (!revealOnly.current) toggle();
         }} />
       {!menu && <div className="player-feedback">
         {feedback ? <p role="alert">{feedback}</p> : status ? <p role="status">{status}</p> : position > 0 && (
-          <p role="status" className="pointer-events-auto">
+          <div role="status" className="player-resume">
             Continue watching from {String(Math.floor(position / 60)).padStart(2, "0")}:{String(Math.floor(position % 60)).padStart(2, "0")}?
-            <span className="mt-2 flex justify-center gap-2">
-              <button type="button" className="bg-ice-blue px-3 py-1 font-bold text-near-black hover:bg-accent-white" onClick={() => chooseProgress(false)}>Resume</button>
-              <button type="button" className="px-3 py-1 hover:bg-deep-navy hover:text-ice-blue" onClick={() => chooseProgress(true)}>Start over</button>
+            <span className="player-resume-actions">
+              <button type="button" className="primary-room" onClick={() => chooseProgress(false)}>Resume</button>
+              <button type="button" className="quiet" onClick={() => chooseProgress(true)}>Start over</button>
             </span>
-          </p>
+          </div>
         )}
       </div>}
       <div ref={barRef} className="player-bar" data-menu-open={Boolean(menu)}>
-        <div className="player-transport flex items-center">
+        <div className="player-transport">
           <Control label={ended ? "Replay" : paused ? "Play" : "Pause"} disabled={!enabled && !resume} onClick={toggle}>
-            {ended ? <RotateCcw /> : paused ? <Play fill="currentColor" /> : <Pause fill="currentColor" />}
+            {ended ? <RotateCcw /> : <PixelIcon name={paused ? "play" : "pause"} />}
           </Control>
-          <Control label="Back 10 seconds" disabled={!enabled} onClick={() => seek(videoRef.current.currentTime - 10)}><RotateCcw /><span>10</span></Control>
-          <Control label="Forward 10 seconds" disabled={!enabled} onClick={() => seek(videoRef.current.currentTime + 10)}><RotateCw /><span>10</span></Control>
+          <Control label="Back 10 seconds" disabled={!enabled} onClick={() => seek(videoRef.current.currentTime - 10)}><PixelIcon name="back" /><span>10</span></Control>
+          <Control label="Forward 10 seconds" disabled={!enabled} onClick={() => seek(videoRef.current.currentTime + 10)}><PixelIcon name="fwd" /><span>10</span></Control>
         </div>
         <Volume videoRef={videoRef} />
         <PlaybackTimeline videoRef={videoRef} file={media.loading ? null : media.file} enabled={enabled} seek={seek} onScrub={setScrubbing} />
-        <div className="player-actions flex items-center justify-end">
+        <div className="player-actions">
           {mediaMenus.map(([label, icon]) => (
             <Control key={label} label={label} aria-haspopup="dialog" aria-expanded={menu === label}
               aria-controls={menu === label ? "player-menu" : undefined}
