@@ -92,7 +92,7 @@ function App() {
 
   if (!serverReady) {
     return (
-      <div className="fixed inset-0 bg-black flex flex-col items-center justify-center text-white px-6">
+      <div className="sw boot-screen">
 
         <svg
           style={{
@@ -120,11 +120,8 @@ function App() {
 
         <div className="loader"></div>
 
-        <div className="mt-10 h-10 flex items-center justify-center">
-          <p
-            key={messageIndex}
-            className="text-zinc-300 text-lg animate-fade"
-          >
+        <div className="boot-message">
+          <p key={messageIndex} className="animate-fade">
             {loadingMessages[messageIndex]}
           </p>
         </div>
@@ -134,10 +131,8 @@ function App() {
 
   if (authLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-near-black">
-        <p className="text-ice-blue font-mono animate-pulse text-sm">
-          Authenticating...
-        </p>
+      <div className="sw boot-screen">
+        <p className="boot-auth">Authenticating...</p>
       </div>
     );
   }
