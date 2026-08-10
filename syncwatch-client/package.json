@@ -12,6 +12,7 @@
   "dependencies": {
     "@tailwindcss/vite": "^4.1.18",
     "framer-motion": "^12.33.0",
+    "hls.js": "^1.7.5",
     "idb": "^8.0.3",
     "jassub": "2.5.38",
     "lucide-react": "^0.563.0",
