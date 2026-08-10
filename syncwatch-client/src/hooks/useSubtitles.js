@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { preferredTrack, savePreferences, trackKey } from "../lib/mediaPreferences";
 import { createSubtitleCue, decodeSubtitle, parseSubtitles, subtitleDefaults, subtitleLimits } from "../lib/subtitles";
 
-export function useSubtitles(videoRef, file, preferences) {
+export function useSubtitles(videoRef, file, preferences, resetKey, preserveNativeTracks = false) {
   const [tracks, setTracks] = useState([]);
   const [selected, setSelected] = useState("");
   const [choice, setChoice] = useState({ settings: subtitleDefaults });
@@ -21,6 +21,17 @@ export function useSubtitles(videoRef, file, preferences) {
     : selectedTrack, [selectedTrack, embedded, selected]);
 
   useEffect(() => () => { generationRef.current++; }, []);
+
+  useEffect(() => {
+    if (resetKey === undefined) return;
+    generationRef.current++;
+    setTracks([]);
+    setSelected("");
+    setEmbedded(null);
+    setError("");
+    setLoading(false);
+    setLoadingEmbedded("");
+  }, [resetKey]);
 
   function changeSettings(update) {
     const next = typeof update === "function" ? update(settings) : update;
@@ -125,7 +136,7 @@ export function useSubtitles(videoRef, file, preferences) {
     const text = textTrackRef.current;
     const track = text.track;
     for (const native of Array.from(video.textTracks)) {
-      if (native !== track) native.mode = "disabled";
+      if (native !== track && !preserveNativeTracks) native.mode = "disabled";
     }
     track.mode = "hidden";
     for (const cue of Array.from(track.cues || [])) track.removeCue(cue);
@@ -162,7 +173,7 @@ export function useSubtitles(videoRef, file, preferences) {
       text.refresh = null;
       track.mode = "disabled";
     };
-  }, [active, videoRef]);
+  }, [active, videoRef, preserveNativeTracks]);
 
   useEffect(() => {
     if (active?.format !== "ass") return undefined;

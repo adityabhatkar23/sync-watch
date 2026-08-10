@@ -59,6 +59,7 @@ function SubtitleSettings({ subtitles }) {
 export function MediaSettings({ menu, media, subtitles, onClose }) {
   const panel = useRef(null);
   const audio = menu === "Audio track";
+  const quality = menu === "Quality";
   const { tracks, selected, loading, error } = audio ? media : subtitles;
 
   useEffect(() => {
@@ -72,7 +73,17 @@ export function MediaSettings({ menu, media, subtitles, onClose }) {
         <h2>{menu === "Settings" ? "Subtitle settings" : menu}</h2>
         <button type="button" aria-label="Close menu" onClick={onClose}><X size={16} /></button>
       </div>
-      {menu === "Settings" ? <SubtitleSettings subtitles={subtitles} /> : (
+      {menu === "Settings" ? <SubtitleSettings subtitles={subtitles} /> : quality ? (
+        <>
+          <TrackChoice group="Quality" track={{ id: "-1", label: "Auto" }}
+            selected={String(media.hls?.selectedLevel ?? -1)} onSelect={(id) => media.hls?.selectLevel(Number(id))} />
+          {(media.hls?.levels || []).map((level) => (
+            <TrackChoice key={level.id} group="Quality" track={{ id: String(level.index), label: level.label }}
+              selected={String(media.hls?.selectedLevel ?? -1)} onSelect={(id) => media.hls?.selectLevel(Number(id))} />
+          ))}
+          {!(media.hls?.levels || []).length && <p className="player-menu-hint">No quality levels reported yet.</p>}
+        </>
+      ) : (
         <>
           {loading && <p role="status" className="player-menu-status">{audio ? loading : "Loading subtitles…"}</p>}
           {error && <p role="alert" className="player-menu-error">{error}</p>}

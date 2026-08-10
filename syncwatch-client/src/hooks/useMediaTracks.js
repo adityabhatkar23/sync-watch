@@ -8,7 +8,7 @@ function startProgress(session, video) {
   session.stopProgress = watchProgress(video, session.preferences.id, () => video.currentSrc === url);
 }
 
-export function useMediaTracks(videoRef, onReady) {
+export function useMediaTracks(videoRef, onReady, enabled = true) {
   const [file, setFile] = useState(null);
   const [preferences, setPreferences] = useState(null);
   const [duration, setDuration] = useState(null);
@@ -19,8 +19,25 @@ export function useMediaTracks(videoRef, onReady) {
   const sessionRef = useRef(null);
   const operationRef = useRef(null);
   const onReadyRef = useRef(onReady);
+  const enabledRef = useRef(enabled);
 
   useEffect(() => { onReadyRef.current = onReady; }, [onReady]);
+  useEffect(() => { enabledRef.current = enabled; }, [enabled]);
+
+  const disposeCurrent = useCallback(() => {
+    const session = sessionRef.current;
+    if (!session) return;
+    sessionRef.current = null;
+    session.stopProgress?.();
+    operationRef.current?.controller.abort();
+    operationRef.current = null;
+    session.media?.input.dispose();
+    session.sampleController.abort();
+    session.inspectionController?.abort();
+    session.remuxController?.abort();
+    session.remux?.dispose();
+    if (session.url) URL.revokeObjectURL(session.url);
+  }, []);
 
   function isCurrent() {
     const session = sessionRef.current;
@@ -150,7 +167,7 @@ export function useMediaTracks(videoRef, onReady) {
   }, [videoRef]);
 
   const loadFile = useCallback(async (nextFile) => {
-    if (!nextFile || !videoRef.current) return;
+    if (!enabledRef.current || !nextFile || !videoRef.current) return;
     const previous = sessionRef.current;
     previous?.stopProgress?.();
     operationRef.current?.controller.abort();
@@ -236,19 +253,24 @@ export function useMediaTracks(videoRef, onReady) {
     if (track || session.media.silentFormat) selectAudio(track?.id || "", "fallback");
   }, [selectAudio]);
 
-  useEffect(() => () => {
-    const session = sessionRef.current;
-    session?.stopProgress?.();
-    sessionRef.current = null;
-    operationRef.current?.controller.abort();
-    operationRef.current = null;
-    session?.media?.input.dispose();
-    session?.sampleController.abort();
-    session?.inspectionController?.abort();
-    session?.remuxController?.abort();
-    session?.remux?.dispose();
-    if (session?.url) URL.revokeObjectURL(session.url);
-  }, []);
+  useEffect(() => {
+    if (enabled) return;
+    disposeCurrent();
+    videoRef.current?.pause();
+    if (videoRef.current && videoRef.current.getAttribute("src")) {
+      videoRef.current.removeAttribute("src");
+      videoRef.current.load();
+    }
+    setFile(null);
+    setPreferences(null);
+    setDuration(null);
+    setTracks([]);
+    setSelected("");
+    setLoading("");
+    setError("");
+  }, [enabled, disposeCurrent, videoRef]);
+
+  useEffect(() => () => { disposeCurrent(); }, [disposeCurrent]);
 
   return { file, preferences, isCurrent, duration, onMetadata, tracks, selected, selectAudio, loading, error, loadFile, recoverMedia };
 }

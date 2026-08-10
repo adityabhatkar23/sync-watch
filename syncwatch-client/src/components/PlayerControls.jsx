@@ -5,11 +5,23 @@ import { PlaybackTimeline } from "./PlaybackTimeline";
 import { PixelIcon } from "./PixelChrome";
 import { clearProgress, currentProgress, resumePosition } from "../lib/mediaPreferences";
 
-const mediaMenus = [
-  ["Subtitles", <PixelIcon name="cc" />],
-  ["Audio track", <PixelIcon name="note" />],
-  ["Settings", <PixelIcon name="settings" />],
-];
+function availableMenus(media) {
+  const capabilities = media.capabilities || {};
+  const menus = [];
+  if (capabilities.externalSubtitles || capabilities.embeddedSubtitles || capabilities.playlistSubtitles) {
+    menus.push(["Subtitles", <PixelIcon name="cc" />]);
+  }
+  if (media.sourceKind === "local" || (capabilities.audioTracks && media.tracks?.length)) {
+    menus.push(["Audio track", <PixelIcon name="note" />]);
+  }
+  if (capabilities.quality && media.hls?.levels?.length) {
+    menus.push(["Quality", <PixelIcon name="settings" />]);
+  }
+  if (capabilities.externalSubtitles || capabilities.embeddedSubtitles || capabilities.playlistSubtitles) {
+    menus.push(["Settings", <PixelIcon name="settings" />]);
+  }
+  return menus;
+}
 
 export function Control({ label, children, ...props }) {
   return <button type="button" className="player-control" aria-label={label} title={label} {...props}>{children}</button>;
@@ -114,7 +126,7 @@ function useCaptionClearance(videoRef, barRef, visible, fontSize) {
   }, [videoRef, barRef, visible, fontSize]);
 }
 
-export function PlayerControls({ videoRef, playerRef, media, isHost, resumeHost, playbackError, subtitles }) {
+export function PlayerControls({ videoRef, playerRef, media, isHost, resumeHost, playbackError, subtitles, mediaKey }) {
   const [paused, setPaused] = useState(true);
   const [ended, setEnded] = useState(false);
   const [ready, setReady] = useState(false);
@@ -233,6 +245,7 @@ export function PlayerControls({ videoRef, playerRef, media, isHost, resumeHost,
   };
   const feedback = error || (fullscreen && playbackError) || media.error || subtitles.error;
   const status = media.loading || (waiting && "Buffering…");
+  const mediaMenus = availableMenus(media);
   return (
     <div className="player-overlay" data-visible={visible} data-scrubbing={scrubbing}>
       <div className="player-click-layer" onPointerDownCapture={() => { revealOnly.current = !visible; }}
@@ -260,7 +273,9 @@ export function PlayerControls({ videoRef, playerRef, media, isHost, resumeHost,
           <Control label="Forward 10 seconds" disabled={!enabled} onClick={() => seek(videoRef.current.currentTime + 10)}><PixelIcon name="fwd" /><span>10</span></Control>
         </div>
         <Volume videoRef={videoRef} />
-        <PlaybackTimeline videoRef={videoRef} file={media.loading ? null : media.file} enabled={enabled} seek={seek} onScrub={setScrubbing} />
+        <PlaybackTimeline videoRef={videoRef} file={media.loading ? null : media.file}
+          mediaKey={mediaKey}
+          enabled={enabled} seek={seek} onScrub={setScrubbing} />
         <div className="player-actions">
           {mediaMenus.map(([label, icon]) => (
             <Control key={label} label={label} aria-haspopup="dialog" aria-expanded={menu === label}

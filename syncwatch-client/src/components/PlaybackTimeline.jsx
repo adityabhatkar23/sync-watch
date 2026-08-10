@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { createThumbnails } from "../lib/timelineThumbnails";
 import { clock } from "../lib/movieTime";
 
-export function PlaybackTimeline({ videoRef, file, enabled, seek, onScrub }) {
+export function PlaybackTimeline({ videoRef, file, mediaKey, enabled, seek, onScrub }) {
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [ranges, setRanges] = useState([]);
@@ -15,6 +15,7 @@ export function PlaybackTimeline({ videoRef, file, enabled, seek, onScrub }) {
   const canvasRef = useRef(null);
   const thumbnails = useRef(null);
   const interactive = enabled && seekable;
+  const key = mediaKey ?? file;
   const target = duration > 0 ? preview ?? hover : null;
   const bucket = target === null ? null : Math.min(Math.floor(target), Math.max(0, duration - 0.01));
 
@@ -37,7 +38,7 @@ export function PlaybackTimeline({ videoRef, file, enabled, seek, onScrub }) {
 
   useLayoutEffect(() => {
     thumbnails.current?.request(bucket, canvasRef.current);
-  }, [bucket, file]);
+  }, [bucket, file, key]);
 
   useLayoutEffect(() => {
     if (!interactive && drag.current) drag.current.canSeek = false;
@@ -82,16 +83,16 @@ export function PlaybackTimeline({ videoRef, file, enabled, seek, onScrub }) {
         aria-valuemin={0} aria-valuemax={duration} aria-valuenow={Math.min(shown, duration)} aria-valuetext={`${clock(shown)} of ${clock(duration || NaN)}`}
         className={`player-timeline ${interactive ? "cursor-pointer" : "cursor-default"}`} onKeyDown={keys}
         onPointerDown={(event) => {
-          if (!file || !duration || !event.isPrimary || event.button !== 0 || drag.current) return;
+          if (!key || !duration || !event.isPrimary || event.button !== 0 || drag.current) return;
           event.currentTarget.setPointerCapture(event.pointerId);
           const { src, currentSrc } = videoRef.current;
-          drag.current = { id: event.pointerId, canSeek: interactive, file, src, currentSrc };
+          drag.current = { id: event.pointerId, canSeek: interactive, key, src, currentSrc };
           onScrub(true);
           setPreview(position(event));
         }}
         onPointerMove={(event) => {
           if (drag.current?.id === event.pointerId) setPreview(position(event));
-          else if (!drag.current && file && duration && event.pointerType === "mouse") setHover(position(event));
+          else if (!drag.current && key && duration && event.pointerType === "mouse") setHover(position(event));
         }}
         onPointerLeave={() => setHover(null)} onPointerCancel={cancel} onLostPointerCapture={() => {
           if (drag.current) cancel();
@@ -100,7 +101,7 @@ export function PlaybackTimeline({ videoRef, file, enabled, seek, onScrub }) {
           const start = drag.current;
           if (event.pointerId !== start?.id) return;
           const video = videoRef.current;
-          if (start.canSeek && interactive && file === start.file && video.src === start.src && video.currentSrc === start.currentSrc) {
+          if (start.canSeek && interactive && key === start.key && video.src === start.src && video.currentSrc === start.currentSrc) {
             seek(position(event));
           }
           cancel();

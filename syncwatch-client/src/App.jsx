@@ -33,6 +33,9 @@ function App() {
 
   const {
     videoRef,
+    setExternalPlayer,
+    mediaSource,
+    changeMediaSource,
     roomId,
     setRoomId,
     joined,
@@ -162,6 +165,9 @@ function App() {
   return (
     <VideoPlayer
       videoRef={videoRef}
+      setExternalPlayer={setExternalPlayer}
+      mediaSource={mediaSource}
+      changeMediaSource={changeMediaSource}
       roomId={roomId}
       roomChat={roomChat}
       roomVoice={roomVoice}

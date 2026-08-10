@@ -1,13 +1,14 @@
 import { useEffect, useState } from "react";
 import { autoplayBlockedMessage } from "../lib/playbackSync";
 
-export function useMediaReadiness(videoRef, { file, loading, error }, playbackError) {
+export function useMediaReadiness(videoRef, { file, loading, error, active }, playbackError) {
   const [status, setStatus] = useState("loading");
   const blocked = playbackError === autoplayBlockedMessage || error === autoplayBlockedMessage;
+  const mediaActive = active === undefined ? Boolean(file) : active;
 
   useEffect(() => {
     const video = videoRef.current;
-    if (!file || !video) return;
+    if (!mediaActive || !video) return;
     let playable = false;
     let needsGesture = blocked;
     function update(event) {
@@ -28,9 +29,9 @@ export function useMediaReadiness(videoRef, { file, loading, error }, playbackEr
     return () => {
       for (const name of events) video.removeEventListener(name, update);
     };
-  }, [videoRef, file, blocked]);
+  }, [videoRef, mediaActive, blocked]);
 
-  if (!file) return null;
+  if (!mediaActive) return null;
   if (loading) return "loading";
   if ((playbackError && playbackError !== autoplayBlockedMessage) || (error && status === "loading")) return "error";
   return status;
