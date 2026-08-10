@@ -2,13 +2,14 @@ import Navbar from "./NavBar";
 import { PlayerControls } from "./PlayerControls";
 import { RoomChat } from "./RoomChat";
 import { RoomVideo } from "./RoomVideo";
+import { Projector, SteppedButton } from "./PixelChrome";
 import { matchLabels, readinessLabels } from "../lib/roomLabels";
 import { moviePosition } from "../lib/movieTime";
 import { useSubtitles } from "../hooks/useSubtitles";
 import { useMediaTracks } from "../hooks/useMediaTracks";
 import { useMediaMatch } from "../hooks/useMediaMatch";
 import { useMediaReadiness } from "../hooks/useMediaReadiness";
-import { useRef, useState } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import { Maximize } from "lucide-react";
 
 const customControls = Boolean(window.PointerEvent && Element.prototype.setPointerCapture && HTMLMediaElement.prototype.play);
@@ -23,7 +24,12 @@ export const VideoPlayer = ({ videoRef, roomId, roomChat, roomVoice, user, isHos
   };
   const subtitles = useSubtitles(videoRef, media.file, media.preferences);
   const playerRef = useRef(null);
+  const fileInputRef = useRef(null);
   const [videoOpen, setVideoOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
+  const chatState = useSyncExternalStore(roomChat.subscribe, roomChat.getSnapshot);
+  const unread = chatState.readThrough === null ? 0 : (chatState.messages || []).filter((item) =>
+    item.type === "text" && !item.deleted && item.userId !== user.id && item.sequence > chatState.readThrough).length;
   const showCustomControls = customControls && Boolean(media.file);
   const handleFileChange = (e) => {
     const file = e.target.files[0];
@@ -32,81 +38,104 @@ export const VideoPlayer = ({ videoRef, roomId, roomChat, roomVoice, user, isHos
     media.loadFile(file);
     e.target.value = "";
   };
+  const chooseFile = () => fileInputRef.current?.click();
+  const closeChat = () => {
+    setChatOpen(false);
+    document.getElementById("room-panel-toggle")?.focus();
+  };
+
   return (
-    <div className="flex- flex flex-col items-center p-4 min-h-screen w-screen bg-near-black">
-      <Navbar
-        roomId={roomId}
-        isHost={isHost}
-        onLeave={onLeave}
-        onFileChange={handleFileChange}
-      />
-      {playbackError && (
-        <p role="alert" className="text-red-400 text-sm mb-4">
-          {playbackError}
-        </p>
-      )}
-      <style>{`.syncwatch-video::cue { font-size: ${subtitles.settings.size}%; color: ${subtitles.settings.color}; background-color: rgba(0, 0, 0, ${subtitles.settings.opacity / 100}); }`}</style>
-      <div className="watch-layout">
-      <div ref={playerRef} className="syncwatch-player relative w-full max-w-4xl bg-black">
-      <div className="absolute inset-x-0 bottom-full z-20 mb-1 flex items-center justify-center gap-2 text-xs text-ice-blue max-sm:before:flex-1 max-sm:after:flex-1 max-sm:after:min-w-16">
-        <span aria-live="polite" className="truncate" title={matchLabels[match]}>{matchLabels[match]}</span>
-        {readiness && <details className="shrink-0" onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            event.currentTarget.open = false;
-            event.currentTarget.querySelector("summary").focus();
-          }
-        }}>
-          <summary className="cursor-pointer py-1 focus-visible:outline-2 focus-visible:outline-ice-blue">
-            {readiness.ready}/{readiness.participants.length} ready
-          </summary>
-          <ul className="absolute right-0 top-full max-h-48 w-72 max-w-full overflow-y-auto rounded-lg bg-near-black p-3 text-accent-white shadow-lg" aria-label="Participant readiness">
-            {readiness.participants.map(({ id, name, status, match }) => (
-              <li key={id} className="flex justify-between gap-2 py-1">
-                <div className="min-w-0">
-                  <bdi className="break-all">{name}</bdi>
-                  {matchLabels[match] && <p className="mt-0.5 text-zinc-300">{matchLabels[match]}</p>}
+    <div className="sw room-shell">
+      <div className="room">
+        <Navbar
+          roomId={roomId}
+          isHost={isHost}
+          mediaName={media.file?.name || ""}
+          unread={unread}
+          onLeave={onLeave}
+          onChooseFile={chooseFile}
+          videoOpen={videoOpen}
+          onToggleVideo={() => setVideoOpen((value) => !value)}
+          chatOpen={chatOpen}
+          onToggleChat={() => setChatOpen((value) => !value)}
+        />
+        <input ref={fileInputRef} type="file" accept="video/*,.mkv,.mp4,.webm,.mov,.m4v"
+          onChange={handleFileChange} className="sr-only" aria-label="Choose media file" tabIndex={-1} />
+        <div className="room-main">
+          <section className="stage">
+            <div className="media-status">
+              <span className="media-match" title={matchLabels[match]}>{matchLabels[match]}</span>
+              {readiness && <details>
+                <summary>{readiness.ready}/{readiness.participants.length} ready</summary>
+                <ul aria-label="Participant readiness">
+                  {readiness.participants.map(({ id, name, status: participantStatus, match: participantMatch }) => (
+                    <li key={id}>
+                      <div>
+                        <bdi>{name}</bdi>
+                        {matchLabels[participantMatch] && <p>{matchLabels[participantMatch]}</p>}
+                      </div>
+                      <span>{readinessLabels[participantStatus]}</span>
+                    </li>
+                  ))}
+                </ul>
+              </details>}
+            </div>
+            <div ref={playerRef} className="syncwatch-player frame-wrap">
+              <div className="frame">
+                <div className="bevel">
+                  <div className="screen">
+                    <style>{`.syncwatch-video::cue { font-size: ${subtitles.settings.size}%; color: ${subtitles.settings.color}; background-color: rgba(0, 0, 0, ${subtitles.settings.opacity / 100}); }`}</style>
+                    <video
+                      className="syncwatch-video"
+                      ref={videoRef}
+                      controls={!showCustomControls && Boolean(media.file)}
+                      controlsList="nofullscreen"
+                      playsInline
+                      onLoadedMetadata={() => { media.onMetadata(); onReady("metadata"); }}
+                      onCanPlay={() => onReady("canplay")}
+                      onPlaying={() => onReady("playing")}
+                      onWaiting={() => onReady("waiting")}
+                      onStalled={() => onReady("stalled")}
+                      onEmptied={() => onReady("emptied")}
+                      onError={() => { onReady("error"); media.recoverMedia(); }}
+                      onPlay={() => onEvent("play")}
+                      onPause={() => onEvent("pause")}
+                      onSeeked={() => onEvent("seek")}
+                      onRateChange={() => onEvent("rate")}
+                    />
+                    {!media.file && (
+                      <div className="screen-empty">
+                        <Projector width={150} />
+                        <SteppedButton type="button" onClick={chooseFile}>Load media</SteppedButton>
+                        <p className="empty-sub">Pick a local video file for everyone to sync.</p>
+                      </div>
+                    )}
+                    {media.loading && <div className="screen-empty screen-loading"><p role="status">{media.loading}</p></div>}
+                    {showCustomControls ? (
+                      <PlayerControls videoRef={videoRef} playerRef={playerRef} media={media} isHost={isHost}
+                        resumeHost={status === "ready" ? resumeHost : null} playbackError={playbackError} subtitles={subtitles} />
+                    ) : media.file && (
+                      <button type="button" aria-label="Fullscreen" className="native-fullscreen"
+                        onClick={() => {
+                          const action = document.fullscreenElement ? document.exitFullscreen() : playerRef.current.requestFullscreen?.();
+                          action?.catch(() => subtitles.setError("Fullscreen is unavailable in this browser."));
+                        }}><Maximize size={18} /></button>
+                    )}
+                  </div>
                 </div>
-                <span className="shrink-0 text-ice-blue">{readinessLabels[status]}</span>
-              </li>
-            ))}
-          </ul>
-        </details>}
+              </div>
+            </div>
+            {(playbackError || media.error || subtitles.error) && (
+              <p role="alert" className="room-error">{playbackError || media.error || subtitles.error}</p>
+            )}
+            <RoomVideo voice={roomVoice} user={user} isHost={isHost} readiness={readiness} open={videoOpen} onClose={() => setVideoOpen(false)} />
+          </section>
+          <div className="side-wrap" hidden={!chatOpen}>
+            <RoomChat chat={roomChat} voice={roomVoice} userId={user.id} readiness={readiness} isHost={isHost} movie={movieContext}
+              open={chatOpen} onClose={closeChat} />
+          </div>
+        </div>
       </div>
-      <video
-        className="syncwatch-video md:h-[500px] w-full"
-        ref={videoRef}
-        controls={!showCustomControls}
-        controlsList="nofullscreen"
-        playsInline
-        onLoadedMetadata={() => { media.onMetadata(); onReady("metadata"); }}
-        onCanPlay={() => onReady("canplay")}
-        onPlaying={() => onReady("playing")}
-        onWaiting={() => onReady("waiting")}
-        onStalled={() => onReady("stalled")}
-        onEmptied={() => onReady("emptied")}
-        onError={() => { onReady("error"); media.recoverMedia(); }}
-        onPlay={() => onEvent("play")}
-        onPause={() => onEvent("pause")}
-        onSeeked={() => onEvent("seek")}
-        onRateChange={() => onEvent("rate")}
-      />
-      {showCustomControls ? (
-        <PlayerControls videoRef={videoRef} playerRef={playerRef} media={media} isHost={isHost}
-          resumeHost={status === "ready" ? resumeHost : null} playbackError={playbackError} subtitles={subtitles} />
-      ) : (
-        <button type="button" aria-label="Fullscreen" className="absolute top-3 right-3 bg-near-black text-accent-white p-2 hover:text-ice-blue focus-visible:outline-2 focus-visible:outline-ice-blue"
-          onClick={() => {
-            const action = document.fullscreenElement ? document.exitFullscreen() : playerRef.current.requestFullscreen?.();
-            action?.catch(() => subtitles.setError("Fullscreen is unavailable in this browser."));
-          }}><Maximize size={18} /></button>
-      )}
-      </div>
-      <RoomChat chat={roomChat} voice={roomVoice} userId={user.id} readiness={readiness} isHost={isHost} movie={movieContext}
-        videoOpen={videoOpen} onToggleVideo={() => setVideoOpen((value) => !value)} />
-      <RoomVideo voice={roomVoice} user={user} isHost={isHost} readiness={readiness} open={videoOpen} onClose={() => setVideoOpen(false)} />
-      </div>
-      {!showCustomControls && media.loading && <p role="status" className="text-ice-blue text-sm mt-3">{media.loading}</p>}
-      {!showCustomControls && (media.error || subtitles.error) && <p role="alert" className="text-red-400 text-sm mt-3">{media.error || subtitles.error}</p>}
     </div>
   );
 };

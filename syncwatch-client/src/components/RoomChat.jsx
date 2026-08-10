@@ -325,7 +325,7 @@ function Participants({ readiness, userId, chat, isHost, connected }) {
   );
 }
 
-export function RoomChat({ chat, voice, userId, readiness, isHost, movie, videoOpen, onToggleVideo }) {
+export function RoomChat({ chat, voice, userId, readiness, isHost, movie, open, onClose }) {
   const state = useSyncExternalStore(chat.subscribe, chat.getSnapshot);
   const { messages, connected, roomId, generation, outgoing, evictedThrough, typing, readThrough } = state;
   const byId = new Map(messages.map((message) => [message.id, message]));
@@ -334,10 +334,7 @@ export function RoomChat({ chat, voice, userId, readiness, isHost, movie, videoO
   const writers = typing.filter(({ id }) => id !== userId);
   const unread = readThrough === null ? 0 : messages.filter((item) =>
     item.type === "text" && !item.deleted && item.userId !== userId && item.sequence > readThrough).length;
-  const toggleLabel = unread ? `Toggle chat, ${unread} unread ${unread === 1 ? "message" : "messages"}` : "Toggle chat";
-  const [open, setOpen] = useState(false);
   const [participants, setParticipants] = useState(false);
-  const toggle = useRef(null);
   const input = useRef(null);
   const panel = useRef(null);
   const log = useRef(null);
@@ -380,8 +377,7 @@ export function RoomChat({ chat, voice, userId, readiness, isHost, movie, videoO
 
   function close() {
     chat.setTyping(false);
-    setOpen(false);
-    toggle.current.focus();
+    onClose?.();
   }
 
   function handleKeys(event) {
@@ -394,18 +390,7 @@ export function RoomChat({ chat, voice, userId, readiness, isHost, movie, videoO
 
   return (
     <>
-      <div className="room-toggles">
-        <button type="button" className="room-toggle" aria-label={videoOpen ? "Close video panel" : "Open video panel"}
-          aria-controls="room-video" aria-expanded={videoOpen} onClick={onToggleVideo}>
-          <Video size={14} /> Video
-        </button>
-        <button type="button" className="room-toggle" ref={toggle} aria-label={toggleLabel} aria-controls="room-panel"
-          aria-expanded={open} onKeyDown={handleKeys} onClick={() => open ? close() : setOpen(true)}>
-          <MessageSquare size={14} className={unread ? "max-sm:hidden" : undefined} /> Chat
-          {unread > 0 && <span className="tabular-nums text-accent-white">{unread > 99 ? "99+" : unread}</span>}
-        </button>
-      </div>
-      <aside className="room-panel" id="room-panel" ref={panel} tabIndex={-1} hidden={!open} aria-label="Room chat and participants"
+      <aside className="side room-panel" id="room-panel" ref={panel} tabIndex={-1} hidden={!open} aria-label="Room chat and participants"
         onKeyDown={handleKeys} onKeyUp={(event) => event.stopPropagation()}>
         <div className="room-views">
           <button type="button" aria-pressed={!participants} onClick={() => setParticipants(false)}><MessageSquare size={15} />Chat</button>
