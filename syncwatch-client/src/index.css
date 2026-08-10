@@ -544,3 +544,5 @@
 .boot-message{display:flex;align-items:center;justify-content:center;min-height:40px;text-align:center;color:var(--t-accent)}
 .boot-auth{color:var(--t-accent);animation:pulse 1.5s ease-in-out infinite}
 @keyframes pulse{50%{opacity:.5}}
+.voice-peer-head{flex-wrap:wrap}
+.voice-peer-head span{max-width:100%;white-space:nowrap}
