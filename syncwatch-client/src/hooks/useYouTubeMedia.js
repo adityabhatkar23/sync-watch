@@ -285,7 +285,7 @@ export function useYouTubeMedia({ source, active, containerRef, setExternalPlaye
       try {
         ytPlayer = new YT.Player(host, {
         videoId,
-        host: "https://www.youtube-nocookie.com",
+        // Use the official default youtube.com widget host; youtube-nocookie breaks the IFrame API postMessage handshake.
         playerVars: {
           controls: 1, rel: 0, playsinline: 1, fs: 1, disablekb: 0, iv_load_policy: 3,
         },
