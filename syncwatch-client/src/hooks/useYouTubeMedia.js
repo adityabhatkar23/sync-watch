@@ -90,6 +90,7 @@ export function useYouTubeMedia({ source, active, containerRef, setExternalPlaye
     let pendingSeekUntil = 0;
     let pendingSeekAt = 0;
     let pendingSeekTarget = 0;
+    let pendingSeekRetryUntil = 0;
     let bufferStartedAt = 0;
     let lastBufferDurationMs = 0;
     let lastBufferEndedAt = 0;
@@ -109,6 +110,7 @@ export function useYouTubeMedia({ source, active, containerRef, setExternalPlaye
       if (!pendingSeekAt) return false;
       if (!youtubeSeekPending(pendingSeekAt, pendingSeekUntil, now)) {
         clearPendingSeek();
+        pendingSeekRetryUntil = now + 1500;
         return false;
       }
       return true;
@@ -154,11 +156,15 @@ export function useYouTubeMedia({ source, active, containerRef, setExternalPlaye
         pendingSeekAt = now;
         pendingSeekTarget = target;
         pendingSeekUntil = now + 4000;
+        pendingSeekRetryUntil = 0;
         try { ytPlayer.seekTo(target, true); } catch { /* Player is disposing. */ }
       },
       get duration() { return duration(); },
       get paused() { return !(ytState === 1 || ytState === 3); },
-      get seeking() { return seekPending(); },
+      get seeking() {
+        const now = performance.now();
+        return seekPending(now) || pendingSeekRetryUntil > now;
+      },
       get readyState() {
         if (error || !ready) return 0;
         return buffering ? 2 : 4;
@@ -230,7 +236,14 @@ export function useYouTubeMedia({ source, active, containerRef, setExternalPlaye
         const now = performance.now();
         const position = currentTime();
         settlePendingSeek(position, now);
-        if (seekPending(now)) {
+        const retrying = pendingSeekRetryUntil > 0;
+        if (seekPending(now) || pendingSeekRetryUntil > now) {
+          lastPollTime = now;
+          lastPollPosition = position;
+          return;
+        }
+        if (retrying) {
+          pendingSeekRetryUntil = 0;
           lastPollTime = now;
           lastPollPosition = position;
           return;
