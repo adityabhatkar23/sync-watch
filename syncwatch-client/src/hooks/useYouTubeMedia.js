@@ -87,9 +87,27 @@ export function useYouTubeMedia({ source, active, containerRef, setExternalPlaye
     let error = null;
     let destroyed = false;
     let pendingSeekUntil = 0;
+    let pendingSeekAt = 0;
+    let pendingSeekTarget = 0;
+    let bufferStartedAt = 0;
+    let lastBufferDurationMs = 0;
+    let lastBufferEndedAt = 0;
+    let lastSeekRecoveryMs = 0;
+    let lastSeekCompletedAt = 0;
     let lastPollTime = performance.now();
     let lastPollPosition = 0;
     const pendingPlays = [];
+
+    function seekPending(now = performance.now()) {
+      if (!pendingSeekAt) return false;
+      if (now - pendingSeekAt > 1800) {
+        pendingSeekAt = 0;
+        pendingSeekTarget = 0;
+        pendingSeekUntil = 0;
+        return false;
+      }
+      return true;
+    }
 
     function currentTime() {
       try {
@@ -118,18 +136,29 @@ export function useYouTubeMedia({ source, active, containerRef, setExternalPlaye
       get currentTime() { return currentTime(); },
       set currentTime(value) {
         if (!ready || error || !ytPlayer || !Number.isFinite(value)) return;
-        pendingSeekUntil = performance.now() + 1200;
-        try { ytPlayer.seekTo(Math.max(0, value), true); } catch { /* Player is disposing. */ }
+        const now = performance.now();
+        const target = Math.max(0, value);
+        pendingSeekAt = now;
+        pendingSeekTarget = target;
+        pendingSeekUntil = now + 1200;
+        try { ytPlayer.seekTo(target, true); } catch { /* Player is disposing. */ }
       },
       get duration() { return duration(); },
       get paused() { return !(ytState === 1 || ytState === 3); },
-      get seeking() { return false; },
+      get seeking() { return seekPending(); },
       get readyState() {
         if (error || !ready) return 0;
         return buffering ? 2 : 4;
       },
       get error() { return error ? { code: error.code } : null; },
       get errorMessage() { return error?.message || ""; },
+      get seekLeadSeconds() {
+        const now = performance.now();
+        const recentBuffer = lastBufferEndedAt && now - lastBufferEndedAt <= 5000 ? lastBufferDurationMs : 0;
+        const recentSeek = lastSeekCompletedAt && now - lastSeekCompletedAt <= 8000
+          ? lastSeekRecoveryMs * Math.max(0, 1 - (now - lastSeekCompletedAt) / 8000) : 0;
+        return Math.min(6, Math.max(0, recentBuffer, recentSeek) / 1000);
+      },
       get playbackRate() {
         try {
           const rate = ytPlayer?.getPlaybackRate?.();
@@ -187,6 +216,20 @@ export function useYouTubeMedia({ source, active, containerRef, setExternalPlaye
         if (destroyed || !ready || error || !ytPlayer) return;
         const now = performance.now();
         const position = currentTime();
+        if (pendingSeekAt > 0 && ytState === 1) {
+          const elapsed = now - pendingSeekAt;
+          if (elapsed >= 150 && Math.abs(position - pendingSeekTarget) <= 0.75) {
+            lastSeekRecoveryMs = elapsed;
+            lastSeekCompletedAt = now;
+            pendingSeekAt = 0;
+            pendingSeekTarget = 0;
+            pendingSeekUntil = 0;
+          } else if (elapsed > 1800) {
+            pendingSeekAt = 0;
+            pendingSeekTarget = 0;
+            pendingSeekUntil = 0;
+          }
+        }
         if (pendingSeekUntil > now) {
           lastPollTime = now;
           lastPollPosition = position;
@@ -233,12 +276,28 @@ export function useYouTubeMedia({ source, active, containerRef, setExternalPlaye
       if (disposed) return;
       const previous = ytState;
       ytState = newState;
+      const now = performance.now();
       if (newState === 3) {
         buffering = true;
         bufferedFromPlaying = previous === 1;
+        if (!bufferStartedAt) bufferStartedAt = now;
         patch({ status: "buffering" });
         onReadyRef.current("waiting");
         return;
+      }
+      if (bufferStartedAt) {
+        const duration = now - bufferStartedAt;
+        bufferStartedAt = 0;
+        if (pendingSeekAt > 0) {
+          lastSeekRecoveryMs = Math.max(0, now - pendingSeekAt);
+          lastSeekCompletedAt = now;
+          pendingSeekAt = 0;
+          pendingSeekTarget = 0;
+          pendingSeekUntil = 0;
+        } else {
+          lastBufferDurationMs = duration;
+          lastBufferEndedAt = now;
+        }
       }
       if (newState === 1) {
         buffering = false;

@@ -36,10 +36,42 @@ export function expectedPlaybackTime(state, estimatedServerNow, clientNow, durat
 export const driftThresholds = {
   tolerance: 0.1, settled: 0.06, seek: 0.75, maxRateAdjustment: 0.05, forceTolerance: 0.03, pausedTolerance: 0.03,
 };
-// YouTube's IFrame API exposes coarse positions and no continuous rate nudging without audible stepping.
+// YouTube's IFrame API exposes coarse positions and only discrete playback rates.
+export const youtubePlaybackRates = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 export const youtubeDriftThresholds = {
-  tolerance: 0.5, settled: 0.4, seek: 1.5, maxRateAdjustment: 0, forceTolerance: 1, pausedTolerance: 0.75,
+  tolerance: 0.2, settled: 0.12, seek: 0.9, maxRateAdjustment: 0, forceTolerance: 1, pausedTolerance: 0.4,
+  rates: youtubePlaybackRates,
 };
+
+function nearestSupportedRate(nominalRate, rates) {
+  return rates.reduce((best, rate) =>
+    Math.abs(rate - nominalRate) < Math.abs(best - nominalRate) ? rate : best, rates[0]);
+}
+
+export function youtubePlaybackCorrection({
+  drift, mode, isPlaying, nominalRate, ready, buffering, seeking, force, seekCooldown = false,
+}, thresholds = youtubeDriftThresholds) {
+  const rates = thresholds.rates || youtubePlaybackRates;
+  const nominal = nearestSupportedRate(nominalRate, rates);
+  if (!ready || buffering || seeking) return { mode: "waiting", rate: nominal, seek: false };
+  if (seekCooldown) return { mode: "waiting", rate: nominal, seek: false };
+  const magnitude = Math.abs(drift);
+  if (!isPlaying) {
+    return magnitude > thresholds.pausedTolerance
+      ? { mode: "seek", rate: nominal, seek: true }
+      : { mode: "idle", rate: nominal, seek: false };
+  }
+  if ((force && magnitude > thresholds.forceTolerance) || (magnitude > thresholds.seek && !seekCooldown)) {
+    return { mode: "seek", rate: nominal, seek: true };
+  }
+  const band = mode === "rate" ? thresholds.settled : thresholds.tolerance;
+  if (magnitude <= band) return { mode: "idle", rate: nominal, seek: false };
+  const current = rates.indexOf(nominal);
+  const nextIndex = Math.max(0, Math.min(rates.length - 1, current + (drift > 0 ? 1 : -1)));
+  const rate = rates[nextIndex];
+  if (rate === nominal) return { mode: "idle", rate: nominal, seek: false };
+  return { mode: "rate", rate, seek: false };
+}
 
 export function playbackCorrection({ drift, mode, isPlaying, nominalRate, ready, buffering, seeking, force }, thresholds = driftThresholds) {
   if (!ready || buffering || seeking) return { mode: "waiting", rate: nominalRate, seek: false };

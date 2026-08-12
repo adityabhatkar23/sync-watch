@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   autoplayBlockedMessage, driftThresholds, expectedPlaybackTime, newerPlaybackState, playbackCorrection,
-  validPlaybackState, youtubeDriftThresholds,
+  validPlaybackState, youtubeDriftThresholds, youtubePlaybackCorrection,
 } from "../lib/playbackSync";
 
 function isFutureSnapshot(state, now) {
@@ -34,6 +34,8 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
       get readyState() { return active()?.readyState ?? 0; },
       get error() { return active()?.error ?? null; },
       get errorMessage() { return active()?.errorMessage || ""; },
+      get sourceKind() { return active()?.sourceKind || sourceKindRef?.current || ""; },
+      get seekLeadSeconds() { return active()?.seekLeadSeconds ?? 0; },
       get playbackRate() { return active()?.playbackRate ?? 1; },
       set playbackRate(value) { const player = active(); if (player) player.playbackRate = value; },
       get volume() { return active()?.volume ?? 1; },
@@ -162,8 +164,9 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
     });
     const nominalRate = state.playbackRate || 1;
     const alignReconnect = session.reconnecting && !needsClock;
-    const thresholds = sourceKindRef?.current === "youtube" ? youtubeDriftThresholds : driftThresholds;
-    const correction = state.generation ? playbackCorrection({
+    const isYouTube = sourceKindRef?.current === "youtube";
+    const thresholds = isYouTube ? youtubeDriftThresholds : driftThresholds;
+    const correction = state.generation ? (isYouTube ? youtubePlaybackCorrection({
       drift,
       mode: syncDiagnostics.current.mode,
       isPlaying: state.isPlaying,
@@ -172,16 +175,31 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
       buffering: bufferingRef.current,
       seeking: player.seeking,
       force: correctionRef.current.force || (alignReconnect && Math.abs(drift) > thresholds.tolerance),
-    }, thresholds) : { mode: "idle", rate: nominalRate, seek: Math.abs(drift) > 0.5 && !player.seeking };
+      seekCooldown: clientNow() - correctionRef.current.lastSeekAt < 1500,
+    }, thresholds) : playbackCorrection({
+      drift,
+      mode: syncDiagnostics.current.mode,
+      isPlaying: state.isPlaying,
+      nominalRate,
+      ready: player.readyState >= 2,
+      buffering: bufferingRef.current,
+      seeking: player.seeking,
+      force: correctionRef.current.force || (alignReconnect && Math.abs(drift) > thresholds.tolerance),
+    }, thresholds)) : { mode: "idle", rate: nominalRate, seek: Math.abs(drift) > 0.5 && !player.seeking };
     syncDiagnostics.current.mode = correction.mode;
     if (player.playbackRate !== correction.rate) {
       syncingRef.current.rate = correction.rate;
       player.playbackRate = correction.rate;
     }
     if (correction.seek && (correctionRef.current.force || clientNow() - correctionRef.current.lastSeekAt >= 1000)) {
-      syncingRef.current.seek = targetTime;
+      // YouTube seeks can take seconds to rebuild buffered media; seek ahead by the observed recovery time.
+      const lead = player.sourceKind === "youtube" && drift > 0 && !correctionRef.current.force
+        ? Math.max(0, Number(player.seekLeadSeconds) || 0) : 0;
+      const maxTime = Number.isFinite(player.duration) ? player.duration : Infinity;
+      const seekTime = Math.max(0, Math.min(maxTime, targetTime + lead));
+      syncingRef.current.seek = seekTime;
       try {
-        player.currentTime = targetTime;
+        player.currentTime = seekTime;
       } catch {
         delete syncingRef.current.seek;
         correctionRef.current.seekBlocked = true;
