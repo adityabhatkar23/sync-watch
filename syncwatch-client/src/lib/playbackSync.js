@@ -43,6 +43,15 @@ export const youtubeDriftThresholds = {
   rates: youtubePlaybackRates,
 };
 
+export function youtubeSeekPending(startedAt, deadline, now) {
+  return Number.isFinite(startedAt) && startedAt > 0 && Number.isFinite(deadline) && Number.isFinite(now) && now < deadline;
+}
+
+export function youtubeSeekSettled(startedAt, target, position, now, state) {
+  return (state === 1 || state === 2) && Number.isFinite(startedAt) && Number.isFinite(target) &&
+    Number.isFinite(position) && Number.isFinite(now) && now - startedAt >= 150 && Math.abs(position - target) <= 0.75;
+}
+
 function nearestSupportedRate(nominalRate, rates) {
   return rates.reduce((best, rate) =>
     Math.abs(rate - nominalRate) < Math.abs(best - nominalRate) ? rate : best, rates[0]);

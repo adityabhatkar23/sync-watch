@@ -8,7 +8,6 @@ export function useSocketConnection() {
     const socket = io(import.meta.env.VITE_BACKEND_URL, {
       withCredentials: true,
       autoConnect: false,
-      transports: ["websocket"],
     });
     socketRef.current = socket;
 

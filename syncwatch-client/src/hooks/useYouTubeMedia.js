@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { youtubeErrorMessage } from "../lib/mediaSources";
+import { youtubeSeekPending, youtubeSeekSettled } from "../lib/playbackSync";
 
 let youtubeApiPromise = null;
 
@@ -98,14 +99,26 @@ export function useYouTubeMedia({ source, active, containerRef, setExternalPlaye
     let lastPollPosition = 0;
     const pendingPlays = [];
 
+    function clearPendingSeek() {
+      pendingSeekAt = 0;
+      pendingSeekTarget = 0;
+      pendingSeekUntil = 0;
+    }
+
     function seekPending(now = performance.now()) {
       if (!pendingSeekAt) return false;
-      if (now - pendingSeekAt > 1800) {
-        pendingSeekAt = 0;
-        pendingSeekTarget = 0;
-        pendingSeekUntil = 0;
+      if (!youtubeSeekPending(pendingSeekAt, pendingSeekUntil, now)) {
+        clearPendingSeek();
         return false;
       }
+      return true;
+    }
+
+    function settlePendingSeek(position, now = performance.now()) {
+      if (!youtubeSeekSettled(pendingSeekAt, pendingSeekTarget, position, now, ytState)) return false;
+      lastSeekRecoveryMs = now - pendingSeekAt;
+      lastSeekCompletedAt = now;
+      clearPendingSeek();
       return true;
     }
 
@@ -140,7 +153,7 @@ export function useYouTubeMedia({ source, active, containerRef, setExternalPlaye
         const target = Math.max(0, value);
         pendingSeekAt = now;
         pendingSeekTarget = target;
-        pendingSeekUntil = now + 1200;
+        pendingSeekUntil = now + 4000;
         try { ytPlayer.seekTo(target, true); } catch { /* Player is disposing. */ }
       },
       get duration() { return duration(); },
@@ -216,21 +229,8 @@ export function useYouTubeMedia({ source, active, containerRef, setExternalPlaye
         if (destroyed || !ready || error || !ytPlayer) return;
         const now = performance.now();
         const position = currentTime();
-        if (pendingSeekAt > 0 && ytState === 1) {
-          const elapsed = now - pendingSeekAt;
-          if (elapsed >= 150 && Math.abs(position - pendingSeekTarget) <= 0.75) {
-            lastSeekRecoveryMs = elapsed;
-            lastSeekCompletedAt = now;
-            pendingSeekAt = 0;
-            pendingSeekTarget = 0;
-            pendingSeekUntil = 0;
-          } else if (elapsed > 1800) {
-            pendingSeekAt = 0;
-            pendingSeekTarget = 0;
-            pendingSeekUntil = 0;
-          }
-        }
-        if (pendingSeekUntil > now) {
+        settlePendingSeek(position, now);
+        if (seekPending(now)) {
           lastPollTime = now;
           lastPollPosition = position;
           return;
@@ -277,6 +277,7 @@ export function useYouTubeMedia({ source, active, containerRef, setExternalPlaye
       const previous = ytState;
       ytState = newState;
       const now = performance.now();
+      settlePendingSeek(currentTime(), now);
       if (newState === 3) {
         buffering = true;
         bufferedFromPlaying = previous === 1;
@@ -288,13 +289,7 @@ export function useYouTubeMedia({ source, active, containerRef, setExternalPlaye
       if (bufferStartedAt) {
         const duration = now - bufferStartedAt;
         bufferStartedAt = 0;
-        if (pendingSeekAt > 0) {
-          lastSeekRecoveryMs = Math.max(0, now - pendingSeekAt);
-          lastSeekCompletedAt = now;
-          pendingSeekAt = 0;
-          pendingSeekTarget = 0;
-          pendingSeekUntil = 0;
-        } else {
+        if (!pendingSeekAt) {
           lastBufferDurationMs = duration;
           lastBufferEndedAt = now;
         }
