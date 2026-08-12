@@ -220,8 +220,10 @@ export function usePlaybackSync(socketRef, roomId, isHost, { clientNow, serverNo
 
     if (state.isPlaying === false) {
       delete syncingRef.current.play;
-      if (!player.paused) syncingRef.current.pause = true;
-      player.pause();
+      if (!player.paused) {
+        syncingRef.current.pause = true;
+        player.pause();
+      }
     }
   }, [clientNow, serverNow, estimateRef, discardFutureSnapshot, invalidateResume, sourceKindRef]);
 
