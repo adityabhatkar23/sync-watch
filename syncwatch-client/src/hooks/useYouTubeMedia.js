@@ -82,6 +82,7 @@ export function useYouTubeMedia({ source, active, containerRef, setExternalPlaye
     let ytState = -1;
     let ready = false;
     let buffering = false;
+    let bufferedFromPlaying = false;
     let announcedReady = false;
     let error = null;
     let destroyed = false;
@@ -234,28 +235,34 @@ export function useYouTubeMedia({ source, active, containerRef, setExternalPlaye
       ytState = newState;
       if (newState === 3) {
         buffering = true;
+        bufferedFromPlaying = previous === 1;
         patch({ status: "buffering" });
         onReadyRef.current("waiting");
         return;
       }
       if (newState === 1) {
         buffering = false;
+        const rebuffered = previous === 3 && bufferedFromPlaying;
+        bufferedFromPlaying = false;
         settlePlays(true);
         patch({ loading: "", status: "ready", duration: Number.isFinite(duration()) ? duration() : null });
-        if (previous !== 1) emitEventRef.current?.("play");
+        if (previous !== 1 && !rebuffered) emitEventRef.current?.("play");
         onReadyRef.current("playing");
       } else if (newState === 2) {
         buffering = false;
+        bufferedFromPlaying = false;
         patch({ loading: "", status: "ready", duration: Number.isFinite(duration()) ? duration() : null });
         if (previous === 1 || previous === 3) emitEventRef.current?.("pause");
         onReadyRef.current("canplay");
       } else if (newState === 0) {
         buffering = false;
+        bufferedFromPlaying = false;
         patch({ status: "ready" });
         if (previous === 1 || previous === 3) emitEventRef.current?.("pause");
         onReadyRef.current("canplay");
       } else if (newState === 5) {
         buffering = false;
+        bufferedFromPlaying = false;
         patch({ loading: "", status: "ready", duration: Number.isFinite(duration()) ? duration() : null });
         onReadyRef.current("metadata");
       }
