@@ -187,7 +187,7 @@ export function useYouTubeMedia({ source, active, containerRef, setExternalPlaye
         if (destroyed || !ready || error || !ytPlayer) return;
         const now = performance.now();
         const position = currentTime();
-        if (pendingSeekUntil > now || ytState === 3) {
+        if (pendingSeekUntil > now) {
           lastPollTime = now;
           lastPollPosition = position;
           return;
@@ -195,7 +195,7 @@ export function useYouTubeMedia({ source, active, containerRef, setExternalPlaye
         if (isHostRef.current) {
           const elapsed = Math.max(0, (now - lastPollTime) / 1000);
           const expected = ytState === 1 ? lastPollPosition + elapsed * adapter.playbackRate : lastPollPosition;
-          if ((ytState === 1 || ytState === 2) && Math.abs(position - expected) > 1.1) {
+          if ((ytState === 1 || ytState === 2 || ytState === 3) && Math.abs(position - expected) > 1.1) {
             emitEventRef.current?.("seek");
           }
         }
