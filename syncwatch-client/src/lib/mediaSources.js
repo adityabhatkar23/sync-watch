@@ -113,5 +113,6 @@ export function sourceRequestError(error) {
   if (error === "rate-limited") return "Too many source changes. Wait a moment and try again.";
   if (error === "wrong-room") return "You are no longer in that room.";
   if (error === "invalid-source") return "That media source is not valid.";
+  if (error === "timeout") return "The server did not respond. Restart the SyncWatch server with the current version and try again.";
   return "Unable to share that media source.";
 }
