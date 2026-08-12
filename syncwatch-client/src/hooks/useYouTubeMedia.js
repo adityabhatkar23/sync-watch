@@ -242,7 +242,7 @@ export function useYouTubeMedia({ source, active, containerRef, setExternalPlaye
         buffering = false;
         settlePlays(true);
         patch({ loading: "", status: "ready", duration: Number.isFinite(duration()) ? duration() : null });
-        if (previous !== 1 && previous !== 3) emitEventRef.current?.("play");
+        if (previous !== 1) emitEventRef.current?.("play");
         onReadyRef.current("playing");
       } else if (newState === 2) {
         buffering = false;
