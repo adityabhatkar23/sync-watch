@@ -10,6 +10,12 @@ const youtubeId = /^[A-Za-z0-9_-]{11}$/;
 function validateMediaSource(source) {
   if (!source || typeof source !== "object" || Array.isArray(source)) return null;
   const keys = Object.keys(source);
+  if (source.kind === "peer") {
+    const { name, size, session } = source;
+    return keys.length === 4 && typeof name === "string" && /^[^/\\\x00-\x1f]{1,180}$/u.test(name) &&
+      Number.isSafeInteger(size) && size > 0 && typeof session === "string" && /^[a-f0-9-]{36}$/.test(session)
+      ? { kind: "peer", name, size, session } : null;
+  }
   if (source.kind === "local") {
     return keys.length === 1 ? { kind: "local" } : null;
   }
@@ -35,6 +41,7 @@ function applyMediaSource(io, roomId, room, source, commandSocketId = null) {
   const now = serverNow();
   const revision = room.mediaSource.revision + 1;
   room.mediaSource = { revision, source, updatedAt: now };
+  room.peer = source.kind === "peer" ? { session: source.session, provider: commandSocketId, viewer: null } : null;
   room.media.clear();
   room.mediaHost = undefined;
   room.movie = null;

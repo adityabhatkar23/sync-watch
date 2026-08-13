@@ -1,3 +1,4 @@
+const { registerPeer, leavePeer } = require("./peer");
 const { generateRoomCode, isValidRoomId } = require("./roomCode");
 const { getPlaybackState } = require("./playback");
 const { registerMediaHandler, updateMediaMatches } = require("./mediaMatch");
@@ -51,6 +52,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }, { ice = par
 
     const name = room.names[socket.id];
     leaveVoice(io, roomId, room, socket.id);
+    leavePeer(io, room, socket.id);
     delete room.users[socket.id];
     delete room.names[socket.id];
     delete room.commandSequences[socket.id];
@@ -110,6 +112,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }, { ice = par
     registerMediaHandler(socket, rooms, io);
     registerReadinessHandler(socket, rooms, io);
     registerMediaSourceHandler(socket, rooms, io);
+    registerPeer(socket, rooms, io, ice);
     registerChatHandler(socket, rooms, io);
     registerVoiceHandlers(socket, rooms, io, ice);
 
