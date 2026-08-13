@@ -34,7 +34,7 @@ export const VideoPlayer = ({
   const capabilities = sourceCapabilities[kind] || sourceCapabilities.local;
 
   const media = useMediaTracks(videoRef, onReady, localActive);
-  const peer = usePeer(mediaSession, mediaSource, media.loadFile, media.clear, changeMediaSource);
+  const peer = usePeer(mediaSession, mediaSource, media.loadFile, media.clear, changeMediaSource, videoRef);
   const remote = useRemoteMedia(videoRef, mediaSource, remoteActive, onReady);
   const youtubeContainerRef = useRef(null);
   const youtube = useYouTubeMedia({

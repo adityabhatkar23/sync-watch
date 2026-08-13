@@ -20,11 +20,18 @@ function registerPeer(socket, rooms, io, ice) {
     const { roomId, generation, revision, session, action, sdp } = data;
     const room = rooms[roomId];
     const peer = room?.peer;
-    if (!peer?.provider || room.generation !== generation || room.mediaSource.revision !== revision ||
+    if (!peer || room.generation !== generation || room.mediaSource.revision !== revision ||
       peer.session !== session || socket.data.roomId !== roomId || !socket.rooms.has(roomId) ||
       room.users[socket.id] !== socket.user.id) return reject();
+    if (!peer.provider && action === "resume" && peer.recovery?.key && peer.recovery.key === socket.data.sessionKey &&
+        peer.recovery.until > Date.now()) {
+      peer.provider = socket.id;
+      peer.recovery = null;
+      socket.to(roomId).emit("peer-available", session);
+    }
+    if (!peer.provider) return reject();
     const provider = peer.provider === socket.id;
-    if (action === "join") {
+    if (action === "join" || (action === "resume" && provider)) {
       if (!provider && peer.viewer && peer.viewer !== socket.id) return reject();
       if (!provider) peer.viewer = socket.id;
       return ack({ ok: true, provider, iceServers: buildIceServers(ice, socket.user.id) });

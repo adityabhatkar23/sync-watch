@@ -52,6 +52,9 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }, { ice = par
 
     const name = room.names[socket.id];
     leaveVoice(io, roomId, room, socket.id);
+    if (disconnected && room.peer?.provider === socket.id) {
+      room.peer.recovery = { key: socket.data.sessionKey, until: Date.now() + 15000 };
+    }
     leavePeer(io, room, socket.id);
     delete room.users[socket.id];
     delete room.names[socket.id];
