@@ -2,10 +2,11 @@ const localHosts = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const youtubeHosts = new Set(["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be", "www.youtu.be", "youtube-nocookie.com", "www.youtube-nocookie.com"]);
 const youtubeIdPattern = /^[A-Za-z0-9_-]{11}$/;
 
-export const sourceKinds = ["local", "youtube", "url", "hls"];
-export const sourceKindLabels = { local: "Local file", youtube: "YouTube", url: "Video URL", hls: "HLS stream" };
+export const sourceKinds = ["local", "youtube", "url", "hls", "peer"];
+export const sourceKindLabels = { peer: "Peer", local: "Local file", youtube: "YouTube", url: "Video URL", hls: "HLS stream" };
 
 export const sourceCapabilities = {
+  peer: { customControls: true, seek: true, rate: true, audioTracks: true, externalSubtitles: true, embeddedSubtitles: true, thumbnailPreviews: false },
   local: {
     customControls: true, seek: true, rate: true, share: false, audioTracks: true, externalSubtitles: true,
     embeddedSubtitles: true, thumbnailPreviews: true, quality: false, playlistSubtitles: false,
@@ -66,6 +67,12 @@ export function parseYouTubeUrl(value) {
 export function validateMediaSource(source) {
   if (!source || typeof source !== "object" || Array.isArray(source)) return null;
   const keys = Object.keys(source);
+  if (source.kind === "peer") {
+    const { name, size, session } = source;
+    return keys.length === 4 && typeof name === "string" && /^[^/\\\p{Cc}]{1,180}$/u.test(name) &&
+      Number.isSafeInteger(size) && size > 0 && typeof session === "string" && /^[a-f0-9-]{36}$/.test(session)
+      ? { kind: "peer", name, size, session } : null;
+  }
   if (source.kind === "local") return keys.length === 1 ? { kind: "local" } : null;
   if (source.kind === "youtube") {
     return keys.length === 2 && keys.includes("videoId") && typeof source.videoId === "string" &&
@@ -82,12 +89,14 @@ export function validateMediaSource(source) {
 export function sourceKey(source) {
   if (!source) return "local";
   const revision = Number.isSafeInteger(source.revision) ? `@${source.revision}` : "";
+  if (source.kind === "peer") return "peer" + revision;
   if (source.kind === "youtube") return `youtube:${source.videoId}${revision}`;
   if (source.kind === "url" || source.kind === "hls") return `${source.kind}:${source.url}${revision}`;
   return `local${revision}`;
 }
 
 export function sourceLabel(source, fallback = "") {
+  if (source?.kind === "peer") return source.name;
   if (!source || source.kind === "local") return fallback || "Local file";
   if (source.kind === "youtube") return `YouTube · ${source.videoId}`;
   try {

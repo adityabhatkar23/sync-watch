@@ -3,15 +3,17 @@ import { Check, Film, Link2, Radio, Upload, X, Youtube } from "lucide-react";
 import { parseYouTubeUrl, sourceLabel, sourceRequestError, validateMediaUrl } from "../lib/mediaSources";
 
 const options = [
+  { kind: "peer", label: "Stream from my device", icon: <Radio size={16} /> },
   { kind: "local", label: "Local file", icon: <Film size={16} /> },
   { kind: "youtube", label: "YouTube", icon: <Youtube size={16} /> },
   { kind: "url", label: "Video URL", icon: <Link2 size={16} /> },
   { kind: "hls", label: "HLS stream", icon: <Radio size={16} /> },
 ];
 
-export function MediaSourcePicker({ source, isHost, onClose, onChooseLocal, onSelect }) {
+export function MediaSourcePicker({ source, onShare, isHost, onClose, onChooseLocal, onSelect }) {
   const kind = source?.kind || "local";
   const [tab, setTab] = useState(kind);
+  const [file, setFile] = useState(null);
   const [value, setValue] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -92,7 +94,19 @@ export function MediaSourcePicker({ source, isHost, onClose, onChooseLocal, onSe
         {!localAllowed && tab === "local" && (
           <p className="source-note" role="status">Only the host can switch the room back to local files.</p>
         )}
-        {tab === "local" ? (
+        {tab === "peer" ? (
+          <div className="source-panel">
+            <p className="source-note">One room viewer at a time can receive and keep the entire selected file. Keep this tab open. Playback requires compatible codecs.</p>
+            <input type="file" aria-label="File to stream" accept="video/*,.mkv" disabled={!isHost || busy} onChange={event => setFile(event.target.files[0])} />
+            <div className="source-actions"><button className="primary-room" disabled={!file || busy || !isHost} onClick={async () => {
+              setBusy(true);
+              const result = await onShare(file);
+              setBusy(false);
+              if (result.ok) onClose();
+              else setError(sourceRequestError(result.error));
+            }}>Start sharing</button></div>
+          </div>
+        ) : tab === "local" ? (
           <div className="source-panel">
             <p className="source-note">
               {kind === "local"

@@ -577,3 +577,4 @@
   .sw .room .source-option{padding:6px 7px;font-size:11px}
   .source-actions button{width:100%}
 }
+.source-option:first-child{grid-column:1/-1}.source-panel input[type=file]{max-width:100%;font-size:12px}

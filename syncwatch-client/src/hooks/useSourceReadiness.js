@@ -11,7 +11,7 @@ export function useSourceReadiness(session, source, status) {
   }, [status]);
 
   useEffect(() => {
-    if (!session || kind === "local" || !["url", "hls", "youtube"].includes(kind)) return undefined;
+    if (!session || kind === "local" || !["url", "hls", "youtube", "peer"].includes(kind)) return undefined;
     const { socket, roomId, generation, hostEpoch } = session;
     const sourceRevision = revision;
     const localRevision = session.nextRevision();

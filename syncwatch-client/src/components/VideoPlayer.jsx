@@ -1,3 +1,4 @@
+import { usePeer } from "../hooks/usePeer";
 import Navbar from "./NavBar";
 import { PlayerControls } from "./PlayerControls";
 import { RoomChat } from "./RoomChat";
@@ -25,13 +26,15 @@ export const VideoPlayer = ({
   mediaSession, readiness, resumeHost, playbackError, onLeave, onEvent, onReady,
 }) => {
   const kind = mediaSource?.kind || "local";
-  const localActive = kind === "local";
+  const peerActive = kind === "peer";
+  const localActive = kind === "local" || peerActive;
   const remoteActive = kind === "url" || kind === "hls";
   const youtubeActive = kind === "youtube";
   const htmlActive = localActive || remoteActive;
   const capabilities = sourceCapabilities[kind] || sourceCapabilities.local;
 
   const media = useMediaTracks(videoRef, onReady, localActive);
+  const peer = usePeer(mediaSession, mediaSource, media.loadFile, media.clear, changeMediaSource);
   const remote = useRemoteMedia(videoRef, mediaSource, remoteActive, onReady);
   const youtubeContainerRef = useRef(null);
   const youtube = useYouTubeMedia({
@@ -70,7 +73,7 @@ export const VideoPlayer = ({
     },
   } : subtitlesBase;
 
-  const { result: match, movie } = useMediaMatch(mediaSession, localActive ? media.file : null,
+  const { result: match, movie } = useMediaMatch(mediaSession, kind === "local" ? media.file : null,
     localActive ? media.duration : null, sourceStatus, localActive ? media.preferences : undefined);
   const movieContext = localActive && movie && {
     ...movie,
@@ -79,9 +82,9 @@ export const VideoPlayer = ({
 
   const mediaState = localActive ? {
     ...media,
-    sourceKind: "local",
+    sourceKind: kind,
     sourceKey: media.file,
-    fileName: media.file?.name || "",
+    fileName: mediaSource?.name || media.file?.name || "",
     hasMedia: Boolean(media.file),
     capabilities,
     hls: null,
@@ -119,7 +122,7 @@ export const VideoPlayer = ({
   const chooseFile = () => fileInputRef.current?.click();
   const handleSelectSource = (source) => changeMediaSource(source);
   const handleChooseLocal = async () => {
-    if (!localActive) return changeMediaSource({ kind: "local" });
+    if (kind !== "local") return changeMediaSource({ kind: "local" });
     chooseFile();
     return { ok: true };
   };
@@ -127,7 +130,7 @@ export const VideoPlayer = ({
     setChatOpen(false);
     document.getElementById("room-panel-toggle")?.focus();
   };
-  const statusLabel = localActive ? matchLabels[match]
+  const statusLabel = peerActive ? [peer.status, media.file && (readinessLabels[sourceStatus] || sourceStatus)].filter(Boolean).join(" · ") : localActive ? matchLabels[match]
     : `${sourceKindLabels[kind]} · ${readinessLabels[sourceStatus] || sourceStatus || "Loading"}`;
 
   return (
@@ -147,11 +150,12 @@ export const VideoPlayer = ({
         />
         <input ref={fileInputRef} type="file" accept="video/*,.mkv,.mp4,.webm,.mov,.m4v"
           onChange={handleFileChange} className="sr-only" aria-label="Choose media file" tabIndex={-1} />
-        {sourceOpen && <MediaSourcePicker source={mediaSource} isHost={isHost}
+        {sourceOpen && <MediaSourcePicker onShare={peer.share} source={mediaSource} isHost={isHost}
           onClose={() => setSourceOpen(false)} onChooseLocal={handleChooseLocal} onSelect={handleSelectSource} />}
         <div className="room-main">
           <section className="stage">
             <div className="media-status">
+              {peerActive && peer.provider && <button type="button" onClick={peer.stop}>Stop sharing</button>}
               <span className="media-match" title={statusLabel}>{statusLabel}</span>
               {readiness && <details>
                 <summary>{readiness.ready}/{readiness.participants.length} ready</summary>
@@ -193,7 +197,7 @@ export const VideoPlayer = ({
                       onRateChange={() => { if (htmlActive) onEvent("rate"); }}
                     />
                     <div ref={youtubeContainerRef} className="youtube-stage" hidden={!youtubeActive} />
-                    {localActive && !media.file && (
+                    {!peerActive && localActive && !media.file && (
                       <div className="screen-empty">
                         <Projector width={150} />
                         <SteppedButton type="button" onClick={() => setSourceOpen(true)}>Load media</SteppedButton>

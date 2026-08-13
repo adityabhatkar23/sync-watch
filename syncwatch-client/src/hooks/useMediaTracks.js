@@ -66,7 +66,7 @@ export function useMediaTracks(videoRef, onReady, enabled = true) {
       if (reason === "user") savePreferences(session.preferences?.id, { audio: trackKey(track) });
     }
     const nativeTracks = video.audioTracks;
-    if (!session.remux && nativeTracks?.length === session.media.tracks.length && track) {
+    if (!session.file.reader && !session.remux && nativeTracks?.length === session.media.tracks.length && track) {
       const previous = Array.from(nativeTracks).map((track) => track.enabled);
       try {
         Array.from(nativeTracks).forEach((native, index) => { native.enabled = index === track.track.number - 1; });
@@ -179,7 +179,7 @@ export function useMediaTracks(videoRef, onReady, enabled = true) {
     previous?.remux?.dispose();
     if (previous?.url) URL.revokeObjectURL(previous.url);
     const session = {
-      file: nextFile, url: URL.createObjectURL(nextFile), media: null, selected: "", remux: null,
+      file: nextFile, url: nextFile.reader ? "" : URL.createObjectURL(nextFile), media: null, selected: "", remux: null,
       inspectionController: new AbortController(), sampleController: new AbortController(),
     };
     sessionRef.current = session;
@@ -191,8 +191,8 @@ export function useMediaTracks(videoRef, onReady, enabled = true) {
     setError("");
     setLoading("Detecting media tracks…");
     onReadyRef.current("filechange");
-    videoRef.current.src = session.url;
-    const sampling = localSample(nextFile, session.sampleController).then((id) => {
+    if (session.url) videoRef.current.src = session.url;
+    const sampling = nextFile.reader ? Promise.resolve({}) : localSample(nextFile, session.sampleController).then((id) => {
       if (sessionRef.current !== session) return;
       session.preferences = readPreferences(id);
       setPreferences(session.preferences);
@@ -202,7 +202,9 @@ export function useMediaTracks(videoRef, onReady, enabled = true) {
     try {
       const { inspectMedia } = await import("../lib/mediaTracks");
       if (sessionRef.current !== session) return;
-      const inspection = inspectMedia(nextFile, session.inspectionController.signal);
+      if (nextFile.reader) { session.preferences = {}; setPreferences(session.preferences); }
+      const input = nextFile.reader ? new (await import("mediabunny")).CustomSource(nextFile.reader) : nextFile;
+      const inspection = inspectMedia(input, session.inspectionController.signal);
       const media = await Promise.race([inspection, new Promise((_, reject) => {
         timeout = setTimeout(() => {
           session.inspectionController.abort();
@@ -228,7 +230,7 @@ export function useMediaTracks(videoRef, onReady, enabled = true) {
       const preferred = preferredTrack(media.tracks, session.preferences?.audio);
       session.selected = active?.id || "";
       setSelected(session.selected);
-      if (videoRef.current.error || !videoRef.current.canPlayType(mime)) {
+      if (nextFile.reader || videoRef.current.error || !videoRef.current.canPlayType(mime)) {
         const playable = preferred?.format ? preferred : active?.format ? active : media.tracks.find((track) => track.format);
         if (playable || media.silentFormat) {
           setLoading("");
@@ -253,8 +255,7 @@ export function useMediaTracks(videoRef, onReady, enabled = true) {
     if (track || session.media.silentFormat) selectAudio(track?.id || "", "fallback");
   }, [selectAudio]);
 
-  useEffect(() => {
-    if (enabled) return;
+  const clear = useCallback(() => {
     disposeCurrent();
     videoRef.current?.pause();
     if (videoRef.current && videoRef.current.getAttribute("src")) {
@@ -268,9 +269,10 @@ export function useMediaTracks(videoRef, onReady, enabled = true) {
     setSelected("");
     setLoading("");
     setError("");
-  }, [enabled, disposeCurrent, videoRef]);
+  }, [disposeCurrent, videoRef]);
+  useEffect(() => { if (!enabled) clear(); }, [enabled, clear]);
 
   useEffect(() => () => { disposeCurrent(); }, [disposeCurrent]);
 
-  return { file, preferences, isCurrent, duration, onMetadata, tracks, selected, selectAudio, loading, error, loadFile, recoverMedia };
+  return { clear, file, preferences, isCurrent, duration, onMetadata, tracks, selected, selectAudio, loading, error, loadFile, recoverMedia };
 }
