@@ -204,6 +204,13 @@ export const VideoPlayer = ({
                         <p className="empty-sub">Pick a local video file for everyone to sync.</p>
                       </div>
                     )}
+                    {(peerActive && !mediaSource.session || mediaSource?.unavailable) && (
+                      <div className="screen-empty">
+                        <p role="status">{peerActive ? "Waiting for the host to select and share the file again."
+                          : "The saved link is unavailable. The host can enter a new link."}</p>
+                        {isHost && <SteppedButton type="button" onClick={() => setSourceOpen(true)}>Select media</SteppedButton>}
+                      </div>
+                    )}
                     {mediaState.loading && <div className="screen-empty screen-loading"><p role="status">{mediaState.loading}</p></div>}
                     {(remoteActive || youtubeActive) && mediaState.error && !mediaState.loading && (
                       <div className="screen-empty screen-error"><p>{mediaState.error}</p></div>

@@ -30,7 +30,7 @@ function createSavedRooms(pool) {
       const { rows } = await pool.query(`
         SELECT * FROM public.saved_rooms WHERE ${live} AND
           (owner_id = $1 OR visitors @> ARRAY[$1::uuid])
-        ORDER BY last_activity_at DESC LIMIT 50`, [userId]);
+        ORDER BY (owner_id = $1) DESC, last_activity_at DESC LIMIT 50`, [userId]);
       return rows;
     },
     async checkpoint(id, snapshot, visitors, departedAt) {

@@ -1,7 +1,66 @@
-import React from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Logo, SteppedButton } from "./PixelChrome";
+import { sourceKindLabels } from "../lib/mediaSources";
 
-export const JoinRoomScreen = ({ roomId, setRoomId, onJoin, onCreate }) => {
+const durations = [[0, "Close immediately"], [3600, "1 hour"], [86400, "24 hours"], [604800, "7 days"]];
+
+function RetentionSelect({ value, onChange }) {
+  return <select value={value} onChange={(event) => onChange(Number(event.target.value))}>
+    {durations.map(([seconds, label]) => <option key={seconds} value={seconds}>{label}</option>)}
+  </select>;
+}
+
+function remaining(expiresAt) {
+  const minutes = Math.max(0, Math.ceil((Date.parse(expiresAt) - Date.now()) / 60000));
+  if (minutes >= 1440) return `${Math.floor(minutes / 1440)}d ${Math.floor(minutes / 60) % 24}h left`;
+  if (minutes >= 60) return `${Math.floor(minutes / 60)}h ${minutes % 60}m left`;
+  return minutes ? `${minutes}m left` : "Expired";
+}
+
+function position(time = 0) {
+  const seconds = Math.floor(time);
+  return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+    .map((part) => String(part).padStart(2, "0")).join(":");
+}
+
+export const JoinRoomScreen = ({ roomId, setRoomId, onJoin, onCreate, requestSavedRooms }) => {
+  const [name, setName] = useState("");
+  const [keep, setKeep] = useState(false);
+  const [retention, setRetention] = useState(86400);
+  const [retainUrls, setRetainUrls] = useState(false);
+  const [entries, setEntries] = useState([]);
+  const [error, setError] = useState("");
+  const [editing, setEditing] = useState(null);
+  const [deleting, setDeleting] = useState(null);
+  const confirm = useRef(null);
+  const reload = useCallback(async () => {
+    try {
+      const result = await requestSavedRooms("saved-rooms");
+      if (result.ok) setEntries(result.entries);
+      setError(result.ok ? "" : result.error);
+    } catch {
+      setError("Could not load saved rooms.");
+    }
+  }, [requestSavedRooms]);
+
+  useEffect(() => {
+    const initial = setTimeout(reload, 0);
+    const timer = setInterval(reload, 30000);
+    return () => { clearTimeout(initial); clearInterval(timer); };
+  }, [reload]);
+
+  async function manage(payload) {
+    try {
+      const result = await requestSavedRooms("saved-room-action", payload);
+      if (!result.ok) return setError(result.error);
+      setEditing(null);
+      setDeleting(null);
+      await reload();
+    } catch {
+      setError("Could not update the saved room.");
+    }
+  }
+
   const handleJoin = (event) => {
     event.preventDefault();
     onJoin(roomId);
@@ -16,12 +75,19 @@ export const JoinRoomScreen = ({ roomId, setRoomId, onJoin, onCreate }) => {
           <div className="ticket-face">
             <h3>Host a watch party</h3>
             <p>Create a room and share its code with your friends.</p>
+            <label><input type="checkbox" checked={keep} onChange={(event) => setKeep(event.target.checked)} /> Save the room when everyone leaves</label>
+            {keep && <>
+              <label>Room name (optional)<input value={name} maxLength={64} onChange={(event) => setName(event.target.value)} /></label>
+              <label>Retention<RetentionSelect value={retention} onChange={setRetention} /></label>
+              {!!retention && <label><input type="checkbox" checked={retainUrls}
+                onChange={(event) => setRetainUrls(event.target.checked)} /> Remember public HTTPS media links without query parameters</label>}
+            </>}
           </div>
           <div className="ticket-end">
             <span>Room code</span>
             <strong className="mono ticket-code">AUTO</strong>
             <span className="ticket-perfprint" aria-hidden="true" />
-            <SteppedButton type="button" onClick={onCreate}>Create room</SteppedButton>
+            <SteppedButton type="button" onClick={() => onCreate({ name, retention: keep ? retention : 0, retainUrls })}>Create room</SteppedButton>
           </div>
         </article>
         <form className="join-counter" onSubmit={handleJoin}>
@@ -36,6 +102,60 @@ export const JoinRoomScreen = ({ roomId, setRoomId, onJoin, onCreate }) => {
             <button type="submit">Join room</button>
           </div>
         </form>
+        <section className="join-counter recent-rooms" aria-labelledby="recent-title">
+          <h3 id="recent-title">Recent rooms</h3>
+          {error && <p role="status">{error}</p>}
+          {!error && !entries.length && <p>No saved rooms yet.</p>}
+          {entries.map((entry) => (
+            <article key={entry.code}>
+              <strong>{entry.name || entry.code}</strong>
+              <p>{[sourceKindLabels[entry.kind], entry.title,
+                position(entry.currentTime),
+                entry.active ? "Active" : `Dormant · ${remaining(entry.expiresAt)}`].filter(Boolean).join(" · ")}</p>
+              <div className="recent-actions">
+                <button type="button" onClick={() => onJoin(entry.code)}>Rejoin</button>
+                <button type="button" onClick={() => navigator.clipboard.writeText(`${window.location.origin}?room=${entry.code}`)
+                  .catch(() => setError("Could not copy the invitation link."))}>Copy invitation</button>
+                {entry.owner && <>
+                  <button type="button" onClick={() => setEditing(entry)}>Manage</button>
+                  <button type="button" onClick={() => { setDeleting(entry); confirm.current.showModal(); }}>Delete</button>
+                </>}
+              </div>
+              {editing?.code === entry.code && <form onSubmit={(event) => {
+                event.preventDefault();
+                if (!entry.active && !editing.retention) {
+                  setDeleting(entry);
+                  confirm.current.showModal();
+                  return;
+                }
+                void manage({ code: entry.code, id: entry.id, action: "update", name: editing.name, retention: editing.retention });
+              }}>
+                <label>Room name<input value={editing.name} maxLength={64}
+                  onChange={(event) => setEditing({ ...editing, name: event.target.value })} /></label>
+                <label>Retention<RetentionSelect value={editing.retention}
+                  onChange={(seconds) => setEditing({ ...editing, retention: seconds })} /></label>
+                <div className="recent-actions">
+                  <button type="submit">Save changes</button>
+                  <button type="button" onClick={() => setEditing(null)}>Cancel</button>
+                </div>
+              </form>}
+            </article>
+          ))}
+        </section>
+        <dialog ref={confirm} className="join-counter saved-room-dialog" aria-labelledby="delete-room-title">
+          <form method="dialog" onSubmit={(event) => {
+            if (event.nativeEvent.submitter?.value === "delete" && deleting) {
+              void manage({ code: deleting.code, id: deleting.id, action: "delete" });
+            }
+          }}>
+            <h3 id="delete-room-title">Permanently delete this room?</h3>
+            <p>{deleting?.name || deleting?.code} will no longer be available.</p>
+            <div className="recent-actions">
+              <button value="cancel">Cancel</button>
+              <button value="delete">Delete room</button>
+            </div>
+          </form>
+        </dialog>
       </section>
     </main>
   );

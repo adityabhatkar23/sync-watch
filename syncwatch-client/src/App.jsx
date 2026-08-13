@@ -51,6 +51,7 @@ function App() {
     emitVideoEvent,
     onVideoReady,
     createRoom,
+    requestSavedRooms,
     connectSocket,
     disconnectSocket,
   } = useVideoSync();
@@ -156,6 +157,7 @@ function App() {
         setRoomId={setRoomId}
         onJoin={joinRoom}
         onCreate={createRoom}
+        requestSavedRooms={requestSavedRooms}
         user={user}
         onLogout={handleLogout}
       />

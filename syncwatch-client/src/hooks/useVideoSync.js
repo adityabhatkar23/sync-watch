@@ -70,7 +70,11 @@ export const useVideoSync = () => {
     if (!Number.isSafeInteger(data.revision) || data.revision < 0 ||
       !Number.isSafeInteger(data.hostEpoch) || data.hostEpoch < 0) return;
     if (data.hostEpoch < scope.hostEpoch || data.revision <= scope.sourceRevision) return;
-    const validated = validateMediaSource(data.source);
+    const source = data.source;
+    const validated = validateMediaSource(source) ||
+      (source?.kind === "peer" && !source.session && typeof source.name === "string" && Number.isSafeInteger(source.size)
+        ? { kind: "peer", name: source.name, size: source.size } : null) ||
+      (["url", "hls"].includes(source?.kind) && source.unavailable === true ? { kind: source.kind, unavailable: true } : null);
     if (!validated) return;
     scope.hostEpoch = data.hostEpoch;
     scope.sourceRevision = data.revision;
@@ -130,7 +134,7 @@ export const useVideoSync = () => {
         roomChat.connect(socket, info);
         roomVoice.connect(socket, info);
         roomScopeRef.current = {
-          roomId, generation, hostEpoch, sourceRevision: sourceRevisionRef.current,
+          roomId, generation, hostEpoch, sourceRevision: -1,
         };
         setMediaRoom({ session: { socket, roomId, generation, hostEpoch, nextRevision: () => ++mediaRevision.current } });
       }
@@ -174,7 +178,9 @@ export const useVideoSync = () => {
     socket.on("media-source", onMediaSource);
     socket.on("room-joined", onRoomEstablished);
     socket.on("room-created", onRoomEstablished);
+    const onSaveError = ({ message }) => alert(message);
     socket.on("room-error", onRoomError);
+    socket.on("saved-room-error", onSaveError);
     socket.on("room-removed", onRemoved);
 
     return () => {
@@ -189,18 +195,25 @@ export const useVideoSync = () => {
       socket.off("room-joined", onRoomEstablished);
       socket.off("room-created", onRoomEstablished);
       socket.off("room-error", onRoomError);
+      socket.off("saved-room-error", onSaveError);
       socket.off("room-removed", onRemoved);
     };
   }, [receiveVideoSync, receiveHostInfo, resetPlayback, resetMediaSource, onMediaSource, preparePlayback, startPlaybackSync, establishPlayback, socketRef, startClockSync, stopClockSync, roomChat, roomVoice]);
 
-  const createRoom = () => {
+  const createRoom = (settings) => {
     roomVoice.disconnect();
     setMediaRoom(null);
     stopClockSync();
     resetMediaSource();
     preparePlayback();
-    socketRef.current?.emit("create-room");
+    socketRef.current?.emit("create-room", settings);
   };
+
+  const requestSavedRooms = useCallback((event, payload) => {
+    const socket = socketRef.current;
+    const args = payload ? [payload] : [];
+    return socket?.timeout(4000).emitWithAck(event, ...args) ?? Promise.reject(new Error("Disconnected"));
+  }, [socketRef]);
 
   const joinRoom = useCallback((id) => {
     const socket = socketRef.current;
@@ -224,7 +237,7 @@ export const useVideoSync = () => {
     roomVoice.disconnect();
     const socket = socketRef.current;
 
-    socket.emit("leave-room", { roomId });
+    socket.emit("leave-room", { roomId, generation: roomScopeRef.current?.generation });
     roomChat.clear();
 
     rememberRoom();
@@ -285,6 +298,7 @@ export const useVideoSync = () => {
     emitVideoEvent,
     onVideoReady,
     createRoom,
+    requestSavedRooms,
     connectSocket,
     disconnectSocket,
   };
