@@ -1,6 +1,6 @@
-import { Input, BlobSource, MP4, QTFF, MATROSKA, WEBM, EncodedPacketSink, EncodedVideoPacketSource, EncodedAudioPacketSource, Output, BufferTarget, Mp4OutputFormat, WebMOutputFormat } from "mediabunny";
+import { Input, CustomSource, BlobSource, MP4, QTFF, MATROSKA, WEBM, EncodedPacketSink, EncodedVideoPacketSource, EncodedAudioPacketSource, Output, BufferTarget, Mp4OutputFormat, WebMOutputFormat } from "mediabunny";
 
-import { trackLabel } from "./trackLabels";
+import { trackLabel } from "./trackLabels.js";
 
 function playbackFormat(videoCodec, audioCodec, videoParameter, audioParameter) {
   if (!globalThis.MediaSource) return null;
@@ -16,7 +16,7 @@ function playbackFormat(videoCodec, audioCodec, videoParameter, audioParameter) 
 }
 
 export async function inspectMedia(file, signal) {
-  const input = new Input({ source: new BlobSource(file, { maxCacheSize: 8 * 1024 * 1024 }), formats: [MP4, QTFF, MATROSKA, WEBM] });
+  const input = new Input({ source: file instanceof CustomSource ? file : new BlobSource(file, { maxCacheSize: 8 * 1024 * 1024 }), formats: [MP4, QTFF, MATROSKA, WEBM] });
   const cancel = () => input.dispose();
   signal?.addEventListener("abort", cancel, { once: true });
   try {
