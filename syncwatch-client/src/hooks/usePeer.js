@@ -82,7 +82,7 @@ export function usePeer(room, source, loadFile, clear, change, videoRef) {
         channel.onopen = () => {
           if (pc !== connection) return;
           clearTimeout(timer);
-          setStatus("Buffering");
+          setStatus("Connected");
           if (file) serveRanges(channel, file, connection.sctp.maxMessageSize);
           else loadFile(remoteFile(source, channel));
           let previous = 0, last = performance.now();

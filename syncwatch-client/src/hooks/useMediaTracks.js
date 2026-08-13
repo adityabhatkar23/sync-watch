@@ -32,6 +32,7 @@ export function useMediaTracks(videoRef, onReady, enabled = true) {
     operationRef.current?.controller.abort();
     operationRef.current = null;
     session.media?.input.dispose();
+    session.file.reader?.dispose();
     session.sampleController.abort();
     session.inspectionController?.abort();
     session.remuxController?.abort();
@@ -173,6 +174,7 @@ export function useMediaTracks(videoRef, onReady, enabled = true) {
     operationRef.current?.controller.abort();
     operationRef.current = null;
     previous?.media?.input.dispose();
+    previous?.file.reader?.dispose();
     previous?.sampleController.abort();
     previous?.inspectionController?.abort();
     previous?.remuxController?.abort();
@@ -202,7 +204,24 @@ export function useMediaTracks(videoRef, onReady, enabled = true) {
     try {
       const { inspectMedia } = await import("../lib/mediaTracks");
       if (sessionRef.current !== session) return;
-      const input = nextFile.reader ? new (await import("mediabunny")).CustomSource(nextFile.reader) : nextFile;
+      let input = nextFile;
+      if (nextFile.reader) {
+        const { CustomSource } = await import("mediabunny");
+        if (sessionRef.current !== session) return;
+        const reader = nextFile.reader;
+        let metadataRemaining = 32 * 1024 * 1024;
+        // The media session owns the channel. Failed inspection must not trigger ICE retries.
+        input = new CustomSource({
+          getSize: reader.getSize, maxCacheSize: reader.maxCacheSize, prefetchProfile: reader.prefetchProfile,
+          read(start, end) {
+            if (!session.inspected) {
+              metadataRemaining -= end - start;
+              if (metadataRemaining < 0) throw new Error("This file exceeds the metadata read limit.");
+            }
+            return reader.read(start, end);
+          },
+        });
+      }
       const inspection = inspectMedia(input, session.inspectionController.signal);
       const media = await Promise.race([inspection, new Promise((_, reject) => {
         timeout = setTimeout(() => {
@@ -220,7 +239,7 @@ export function useMediaTracks(videoRef, onReady, enabled = true) {
           if (codec && videoRef.current.canPlayType(`audio/mp4; codecs="${codec}"`)) track.unsupported = "";
         }
       }
-      const mime = await media.input.getMimeType();
+      const mime = nextFile.reader ? "" : await media.input.getMimeType();
       if (nextFile.reader || media.tracks.length > 1) await sampling;
       if (sessionRef.current !== session) return;
       session.inspected = true;
