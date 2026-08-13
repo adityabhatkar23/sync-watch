@@ -192,7 +192,7 @@ export function useMediaTracks(videoRef, onReady, enabled = true) {
     setLoading("Detecting media tracks…");
     onReadyRef.current("filechange");
     if (session.url) videoRef.current.src = session.url;
-    const sampling = nextFile.reader ? Promise.resolve({}) : localSample(nextFile, session.sampleController).then((id) => {
+    const sampling = localSample(nextFile, session.sampleController).then((id) => {
       if (sessionRef.current !== session) return;
       session.preferences = readPreferences(id);
       setPreferences(session.preferences);
@@ -202,7 +202,6 @@ export function useMediaTracks(videoRef, onReady, enabled = true) {
     try {
       const { inspectMedia } = await import("../lib/mediaTracks");
       if (sessionRef.current !== session) return;
-      if (nextFile.reader) { session.preferences = {}; setPreferences(session.preferences); }
       const input = nextFile.reader ? new (await import("mediabunny")).CustomSource(nextFile.reader) : nextFile;
       const inspection = inspectMedia(input, session.inspectionController.signal);
       const media = await Promise.race([inspection, new Promise((_, reject) => {
@@ -222,7 +221,7 @@ export function useMediaTracks(videoRef, onReady, enabled = true) {
         }
       }
       const mime = await media.input.getMimeType();
-      if (media.tracks.length > 1) await sampling;
+      if (nextFile.reader || media.tracks.length > 1) await sampling;
       if (sessionRef.current !== session) return;
       session.inspected = true;
       setTracks(media.tracks);

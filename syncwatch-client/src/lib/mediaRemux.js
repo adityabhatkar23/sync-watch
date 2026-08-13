@@ -31,6 +31,12 @@ export function createRemuxPlayback(video, media, audio, startTime, signal, onEr
   let failed = false;
   let nextStart = startTime;
   let finished = false;
+  let pendingSegment;
+  let ahead = 12;
+  function seek() {
+    if (buffer && rangeEnd(video.currentTime) === null) pendingSegment?.abort();
+    request();
+  }
 
   const append = (data) => waitForMedia(buffer, "updateend", signal, () => buffer.appendBuffer(data));
   const rangeEnd = (time) => {
@@ -49,7 +55,7 @@ export function createRemuxPlayback(video, media, audio, startTime, signal, onEr
         signal.throwIfAborted();
         const time = video.currentTime;
         const bufferedEnd = rangeEnd(time);
-        if (bufferedEnd !== null && (bufferedEnd - time >= 12 || finished)) break;
+        if (bufferedEnd !== null && (bufferedEnd - time >= ahead || finished)) break;
         if (Number.isFinite(media.duration) && time >= media.duration - 0.05) break;
         if (bufferedEnd === null) {
           nextStart = time;
@@ -58,7 +64,14 @@ export function createRemuxPlayback(video, media, audio, startTime, signal, onEr
             await waitForMedia(buffer, "updateend", signal, () => buffer.remove(0, Infinity));
           }
         }
-        const segment = await remuxSegment(media, audio, nextStart, nextStart + 6, signal);
+        const started = performance.now();
+        pendingSegment = new AbortController();
+        const readSignal = AbortSignal.any([signal, pendingSegment.signal]);
+        const segment = await remuxSegment(media, audio, nextStart, nextStart + 6, readSignal);
+        readSignal.throwIfAborted();
+        pendingSegment = null;
+        // Include transport and remux time in the reserve for the next six seconds.
+        ahead = Math.min(24, Math.max(12, (performance.now() - started) / 250));
         signal.throwIfAborted();
         if (disposed) return;
         await append(segment.data);
@@ -67,7 +80,7 @@ export function createRemuxPlayback(video, media, audio, startTime, signal, onEr
         if (time > 20 && buffer.buffered.length && buffer.buffered.start(0) < time - 20) {
           await waitForMedia(buffer, "updateend", signal, () => buffer.remove(0, time - 15));
         }
-        requested = !finished && (rangeEnd(video.currentTime) ?? 0) - video.currentTime < 12;
+        requested = !finished && (rangeEnd(video.currentTime) ?? 0) - video.currentTime < ahead;
       } while (requested && !disposed);
       if (finished && source.readyState === "open" && !buffer.updating) source.endOfStream();
     } catch (error) {
@@ -95,7 +108,8 @@ export function createRemuxPlayback(video, media, audio, startTime, signal, onEr
       await waitForMedia(video, "seeked", signal, () => { video.currentTime = startTime; });
     }
     if (video.readyState < 3) await waitForMedia(video, "canplay", signal);
-    for (const name of ["timeupdate", "seeking", "waiting"]) video.addEventListener(name, request);
+    for (const name of ["timeupdate", "waiting"]) video.addEventListener(name, request);
+    video.addEventListener("seeking", seek);
     request();
   })();
   return {
@@ -103,7 +117,9 @@ export function createRemuxPlayback(video, media, audio, startTime, signal, onEr
     ready,
     dispose() {
       disposed = true;
-      for (const name of ["timeupdate", "seeking", "waiting"]) video.removeEventListener(name, request);
+      pendingSegment?.abort();
+      video.removeEventListener("seeking", seek);
+      for (const name of ["timeupdate", "waiting"]) video.removeEventListener(name, request);
       URL.revokeObjectURL(url);
     },
   };
