@@ -82,7 +82,7 @@ function registerPlaybackHandlers(socket, rooms, io) {
 
     const legacy = !["generation", "hostEpoch", "sequence", "sourceRevision"].some((key) => Object.hasOwn(payload, key));
     if (legacy) {
-      if (versionedPlayback || room.state.hostEpoch !== 0 || (room.state.sourceRevision || 0) !== 0) return;
+      if (room.saved || versionedPlayback || room.state.hostEpoch !== 0 || (room.state.sourceRevision || 0) !== 0) return;
       rememberGeneration(roomId, room.generation);
       if (legacyGenerations.get(roomId) !== room.generation) return;
     } else {
@@ -92,6 +92,14 @@ function registerPlaybackHandlers(socket, rooms, io) {
       if (payload.sourceRevision === undefined ? expectedSource !== 0 : payload.sourceRevision !== expectedSource) return;
     }
 
+    if (type === "play" && room.restored) {
+      const source = room.mediaSource.source;
+      const ready = source.kind === "local"
+        ? ["reference", "match"].includes(room.media.get(socket.id)?.result)
+        : room.sourceMedia.get(socket.id)?.status === "ready";
+      if (!ready) return;
+      room.restored = false;
+    }
     // Another host tab can start the room before its update reaches the resume prompt.
     if (payload.resume === true && room.state.revision !== 0) {
       socket.emit("sync-video", {
@@ -104,6 +112,7 @@ function registerPlaybackHandlers(socket, rooms, io) {
 
     if (!legacy) versionedPlayback = true;
     publishPlayback(io, roomId, room, socket.id, payload);
+    if (type === "pause") room.checkpoint?.(roomId);
   });
 }
 

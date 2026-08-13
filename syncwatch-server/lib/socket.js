@@ -5,8 +5,9 @@ const { createRoomManager } = require("./rooms");
 const { registerPlaybackHandlers } = require("./playback");
 const { registerClockHandlers } = require("./clock");
 const { parseIceConfig } = require("./ice");
+const { createSavedRooms } = require("./savedRooms");
 
-function createSocketServer(server, { config, session, limits }) {
+function createSocketServer(server, { config, session, limits, pool }) {
   const { clientOrigin } = config;
   const io = new Server(server, {
     maxHttpBufferSize: 32 * 1024,
@@ -17,7 +18,10 @@ function createSocketServer(server, { config, session, limits }) {
   io.engine.use(requireSocketOrigin(clientOrigin));
   io.use(socketAuthMiddleware);
 
-  const { rooms, registerRoomHandlers, leaveAllRooms } = createRoomManager(io, limits, { ice: config.ice || parseIceConfig({}) });
+  const { rooms, registerRoomHandlers, leaveAllRooms, stopMaintenance } = createRoomManager(io, limits, {
+    ice: config.ice || parseIceConfig({}), savedRooms: pool && createSavedRooms(pool),
+  });
+  server.once("close", stopMaintenance);
   io.on("connection", (socket) => {
     const { id: userId, username } = socket.user;
     socket.join(socket.data.sessionKey);
@@ -31,7 +35,7 @@ function createSocketServer(server, { config, session, limits }) {
       }
       if (limits.limitSocketEvents(userId)) {
         const acknowledge = packet[packet.length - 1];
-        if (["chat-send", "chat-action", "room-action", "voice-action", "voice-signal"].includes(packet[0]) && typeof acknowledge === "function") {
+        if (["chat-send", "chat-action", "room-action", "voice-action", "voice-signal", "saved-rooms", "saved-room-action"].includes(packet[0]) && typeof acknowledge === "function") {
           acknowledge({ ok: false, error: "rate-limited" });
         }
         return;

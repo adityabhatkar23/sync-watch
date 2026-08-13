@@ -10,15 +10,94 @@ const { randomUUID } = require("crypto");
 const { registerVoiceHandlers, leaveVoice } = require("./voice");
 const { parseIceConfig } = require("./ice");
 const { registerMediaSourceHandler } = require("./mediaSource");
+const { retentions } = require("./savedRooms");
 
 const maxAccounts = 32;
 const maxTabsPerAccount = 4;
 const maxAccountRecords = 128;
 const recoveryWindow = 120000;
 
-function createRoomManager(io, { limitRoomCreation, limitRoomJoin }, { ice = parseIceConfig({}) } = {}) {
+function createRoomManager(io, { limitRoomCreation, limitRoomJoin }, { ice = parseIceConfig({}), savedRooms } = {}) {
   const rooms = {};
   const limitManagement = createRateLimit(10, 10000);
+  const pending = new Map();
+  const dirty = new Set();
+  const unavailable = "Saved rooms are temporarily unavailable.";
+  let maintenanceTimer;
+
+  function serialize(code, operation) {
+    const result = (pending.get(code) || Promise.resolve()).catch(() => {}).then(operation);
+    pending.set(code, result);
+    const clear = () => {
+      if (pending.get(code) === result) pending.delete(code);
+    };
+    result.then(clear, clear);
+    return result;
+  }
+
+  function snapshot(roomId, room) {
+    let source = room.mediaSource.source;
+    if (["url", "hls"].includes(source.kind)) {
+      const url = source.url && new URL(source.url);
+      if (!room.retainUrls || !url || url.protocol !== "https:" || url.search || url.username || url.password) {
+        source = { kind: source.kind, unavailable: true };
+      }
+    }
+    if (source.kind === "peer") source = { kind: "peer", name: source.name, size: source.size };
+    const { currentTime, playbackRate } = getPlaybackState(room.state, roomId, room.generation);
+    const movie = room.movie?.sample?.startsWith("v1:")
+      ? { sample: room.movie.sample, duration: room.movie.duration } : undefined;
+    return { source, currentTime, playbackRate, movie, locked: room.locked,
+      allowed: [...room.allowed], removed: [...room.removed], retainUrls: room.retainUrls };
+  }
+
+  function checkpoint(code, room, at = new Date()) {
+    const state = snapshot(code, room);
+    const visitors = [...room.visitors];
+    return savedRooms.checkpoint(room.saved.id, state, visitors, at);
+  }
+
+  function report(error) {
+    console.error("[saved-rooms]", error.code || error.message);
+  }
+
+  function queueCheckpoint(code, room) {
+    if (!room.saved || room.checkpointTimer) return;
+    room.checkpointTimer = setTimeout(() => {
+      room.checkpointTimer = null;
+      serialize(code, () => rooms[code] === room && room.saved && checkpoint(code, room)).catch(report);
+    }, 1000);
+    room.checkpointTimer.unref();
+  }
+
+  if (savedRooms) {
+    let running = false;
+    maintenanceTimer = setInterval(async () => {
+      if (running) return;
+      running = true;
+      try {
+        for (const [code, room] of Object.entries(rooms)) {
+          if (room.saved) await serialize(code, () => rooms[code] === room && room.saved && checkpoint(code, room)).catch(report);
+        }
+        for (const job of dirty) {
+          await serialize(job.code, async () => {
+            if (!dirty.has(job)) return;
+            await savedRooms.checkpoint(job.id, job.state, job.visitors, job.at);
+            dirty.delete(job);
+          }).catch((error) => {
+            if (job.expiresAt <= Date.now()) dirty.delete(job);
+            report(error);
+          });
+        }
+        await savedRooms.cleanup();
+      } catch (error) {
+        report(error);
+      } finally {
+        running = false;
+      }
+    }, 15000);
+    maintenanceTimer.unref();
+  }
 
   function changeHost(roomId, room, userId) {
     const snapshot = getPlaybackState(room.state, roomId, room.generation);
@@ -68,8 +147,22 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }, { ice = par
     const remaining = Object.entries(room.users);
     if (remaining.length === 0) {
       clearTimeout(room.readinessTimer);
+      clearTimeout(room.checkpointTimer);
       for (const id of room.recovery.keys()) forgetRecovery(room, id);
       delete rooms[roomId];
+      if (room.saved) {
+        const at = new Date();
+        const job = { code: roomId, id: room.saved.id, state: snapshot(roomId, room),
+          visitors: [...room.visitors], at, expiresAt: +at + room.saved.retention_seconds * 1000 };
+        dirty.add(job);
+        serialize(roomId, async () => {
+          await savedRooms.checkpoint(job.id, job.state, job.visitors, at);
+          dirty.delete(job);
+        }).catch((error) => {
+          report(error);
+          socket.emit("saved-room-error", { message: "Room progress could not be saved. The server will retry." });
+        });
+      }
       console.log(`[room-deleted] ${roomId} — empty`);
       return;
     }
@@ -109,9 +202,44 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }, { ice = par
     socket.data.roomId = roomId;
   }
 
+  function newRoom(userId, saved, retainUrls = false) {
+    const data = saved?.snapshot || {};
+    const now = serverNow();
+    return {
+      saved, retainUrls: data.retainUrls ?? retainUrls,
+      visitors: new Set(saved?.visitors || [userId]),
+      allowed: new Set(data.allowed),
+      hostUserId: userId,
+      locked: !!data.locked,
+      removed: new Set(data.removed),
+      recovery: new Map(),
+      limitActions: createRateLimit(30, 10000),
+      users: {}, names: {},
+      chat: { messages: [], bytes: 2, sequence: 0, evictedThrough: 0, fingerprints: new Map(), actions: [] },
+      typing: new Map(), typingSignals: [],
+      readinessSequence: 0,
+      generation: randomUUID(),
+      commandSequences: {},
+      media: new Map(), mediaSequence: 0, sourceMedia: new Map(),
+      movie: data.movie && { ...data.movie, id: randomUUID() }, restoredMovie: data.movie,
+      restored: !!data.source,
+      checkpoint: (code) => queueCheckpoint(code, rooms[code]),
+      mediaSource: { revision: 0, source: data.source || { kind: "local" }, updatedAt: now },
+      state: { currentTime: data.currentTime ?? 0, isPlaying: false, playbackRate: data.playbackRate ?? 1,
+        updatedAt: now, revision: 0, hostEpoch: 0, sourceRevision: 0 },
+    };
+  }
+
+  function canReturn(record, userId) {
+    const data = record.snapshot;
+    return !data.removed?.includes(userId) &&
+      (!data.locked || record.owner_id === userId || data.allowed?.includes(userId));
+  }
+
   function registerRoomHandlers(socket) {
     const { id: userId, username } = socket.user;
     const name = typeof username === "string" && username ? username.slice(0, 64) : "Participant";
+    let request = 0;
     registerMediaHandler(socket, rooms, io);
     registerReadinessHandler(socket, rooms, io);
     registerMediaSourceHandler(socket, rooms, io);
@@ -119,7 +247,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }, { ice = par
     registerChatHandler(socket, rooms, io);
     registerVoiceHandlers(socket, rooms, io, ice);
 
-    socket.on("room-action", (...args) => {
+    socket.on("room-action", async (...args) => {
       const acknowledge = args.pop();
       if (typeof acknowledge !== "function") return;
       const reject = (error) => acknowledge({ ok: false, error });
@@ -142,9 +270,10 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }, { ice = par
 
       if (!targeted) {
         room.locked = action === "lock";
+        room.allowed = new Set(room.locked ? [...Object.values(room.users), ...room.recovery.keys()] : []);
         queueReadiness(io, roomId, room);
       } else {
-        if (targetId === userId) return reject("invalid-target");
+        if (targetId === userId || (action === "remove" && targetId === room.saved?.owner_id)) return reject("invalid-target");
         const tabs = Object.keys(room.users).filter((id) => room.users[id] === targetId).map((id) => io.sockets.sockets.get(id));
         if (!tabs.length || !tabs.every((tab) => tab?.connected && tab.user.id === targetId &&
           tab.data.roomId === roomId && tab.rooms.has(roomId))) return reject("invalid-target");
@@ -160,39 +289,45 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }, { ice = par
           }
         }
       }
+      if (room.saved && action !== "transfer") {
+        try {
+          await serialize(roomId, () => rooms[roomId] === room && room.saved && checkpoint(roomId, room));
+        } catch (error) {
+          report(error);
+          return reject("save-failed");
+        }
+      }
       acknowledge({ ok: true, hostEpoch: room.state.hostEpoch, locked: room.locked });
     });
 
-    socket.on("create-room", () => {
+    socket.on("create-room", async (payload) => {
       if (limitRoomCreation(userId)) {
         socket.emit("room-error", { message: "Too many room creations. Please try again later." });
         return;
       }
-      console.log("CREATE ROOM EVENT RECEIVED");
-      const roomId = generateRoomCode(rooms);
-      console.log("GENERATED ROOM:", roomId);
+      const { name: title = "", retention = 0, retainUrls = false } = payload || {};
+      if (typeof title !== "string" || title.length > 64 || !retentions.has(retention) || typeof retainUrls !== "boolean") {
+        return socket.emit("room-error", { message: "Invalid room settings." });
+      }
+      const roomId = generateRoomCode(rooms, 6, !!retention);
+      const attempt = ++request;
+      let room = newRoom(userId, null, retainUrls);
+      if (retention) {
+        try {
+          const record = await savedRooms.create(roomId, userId, title.trim(), retention, snapshot(roomId, room));
+          if (!record) return socket.emit("room-error", { message: "Room could not be saved. You can keep up to 20 saved rooms." });
+          room = newRoom(userId, record);
+          room.restored = false;
+        } catch (error) {
+          report(error);
+          return socket.emit("room-error", { message: unavailable });
+        }
+      }
+      if (!socket.connected || attempt !== request) return;
       enterRoom(socket, roomId);
-
-      rooms[roomId] = {
-        hostUserId: userId,
-        locked: false,
-        removed: new Set(),
-        recovery: new Map(),
-        limitActions: createRateLimit(30, 10000),
-        users: { [socket.id]: userId },
-        names: { [socket.id]: name },
-        chat: { messages: [], bytes: 2, sequence: 0, evictedThrough: 0, fingerprints: new Map(), actions: [] },
-        typing: new Map(),
-        typingSignals: [],
-        readinessSequence: 0,
-        generation: randomUUID(),
-        commandSequences: {},
-        media: new Map(),
-        mediaSequence: 0,
-        sourceMedia: new Map(),
-        mediaSource: { revision: 0, source: { kind: "local" }, updatedAt: serverNow() },
-        state: { currentTime: 0, isPlaying: false, playbackRate: 1, updatedAt: serverNow(), revision: 0, hostEpoch: 0, sourceRevision: 0 },
-      };
+      rooms[roomId] = room;
+      room.users[socket.id] = userId;
+      room.names[socket.id] = name;
 
       socket.emit("host-info", { isHost: true, hostEpoch: 0, generation: rooms[roomId].generation, roomId });
       socket.emit("sync-video", getPlaybackState(rooms[roomId].state, roomId, rooms[roomId].generation));
@@ -207,7 +342,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }, { ice = par
       queueReadiness(io, roomId, rooms[roomId]);
     });
 
-    socket.on("join-room", (payload) => {
+    socket.on("join-room", async (payload) => {
       if (limitRoomJoin(userId)) {
         socket.emit("room-error", { message: "Too many join attempts. Please try again later." });
         return;
@@ -217,6 +352,39 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }, { ice = par
         socket.emit("room-error", { message: "Invalid room code" });
         return;
       }
+      const attempt = ++request;
+      if (!roomId.startsWith("S")) return join(roomId);
+      try {
+        await serialize(roomId, async () => {
+          if (!socket.connected || attempt !== request) return;
+          if (!rooms[roomId]) {
+            const job = [...dirty].find((item) => item.code === roomId);
+            if (job) {
+              await savedRooms.checkpoint(job.id, job.state, job.visitors, job.at);
+              dirty.delete(job);
+            }
+            const record = await savedRooms.read(roomId);
+            if (!record || !canReturn(record, userId) || !socket.connected || attempt !== request) {
+              return socket.emit("room-error", { message: "Room unavailable or access denied." });
+            }
+            const room = newRoom(userId, record);
+            await checkpoint(roomId, room);
+            if (!socket.connected || attempt !== request) return;
+            rooms[roomId] = room;
+            join(roomId);
+            if (!Object.keys(room.users).length) delete rooms[roomId];
+            return;
+          }
+          join(roomId);
+        });
+      } catch (error) {
+        report(error);
+        socket.emit("room-error", { message: unavailable });
+      }
+    });
+
+    function join(roomId) {
+      if (!socket.connected) return;
       const room = rooms[roomId];
       if (!room) {
         socket.emit("room-error", { message: "Room does not exist" });
@@ -231,7 +399,9 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }, { ice = par
         queueReadiness(io, roomId, room);
       }
       if (firstTab && !room.recovery.has(userId)) {
-        if (room.locked) return socket.emit("room-error", { message: "This room is locked." });
+        if (room.locked && !(room.saved && (room.saved.owner_id === userId || room.allowed.has(userId)))) {
+          return socket.emit("room-error", { message: "This room is locked." });
+        }
         const accounts = new Set(members).size + room.recovery.size;
         if (accounts >= maxAccounts || accounts + room.removed.size >= maxAccountRecords) {
           return socket.emit("room-error", { message: "This room is full." });
@@ -243,6 +413,12 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }, { ice = par
       enterRoom(socket, roomId);
       room.users[socket.id] = userId;
       room.names[socket.id] = name;
+      if (room.saved) {
+        room.visitors.delete(userId);
+        room.visitors.add(userId);
+        if (room.visitors.size > maxAccountRecords) room.visitors.delete(room.visitors.values().next().value);
+        queueCheckpoint(roomId, room);
+      }
 
       const isHost = room.hostUserId === userId;
       socket.emit("host-info", { isHost, hostEpoch: room.state.hostEpoch, generation: room.generation, roomId });
@@ -260,12 +436,84 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }, { ice = par
       room.lastReadiness = null;
       queueReadiness(io, roomId, room);
       console.log(`[join-room] ${username} joined room ${roomId}`);
+    }
+
+    socket.on("saved-rooms", async (acknowledge) => {
+      if (typeof acknowledge !== "function") return;
+      if (limitManagement(userId)) return acknowledge({ ok: false, error: "Try again shortly." });
+      if (!savedRooms) return acknowledge({ ok: false, error: unavailable });
+      try {
+        const records = await savedRooms.list(userId);
+        const entries = records.filter((record) => {
+          const room = rooms[record.code];
+          return record.owner_id === userId || canReturn(room ? {
+            ...record, snapshot: { locked: room.locked, allowed: [...room.allowed], removed: [...room.removed] },
+          } : record, userId);
+        }).map((record) => {
+          const active = rooms[record.code];
+          const { source, currentTime } = record.snapshot;
+          return { id: record.id, code: record.code, name: record.name, kind: source?.kind, title: source?.name || source?.videoId,
+            currentTime, active: !!active, expiresAt: record.expires_at, retention: record.retention_seconds,
+            owner: record.owner_id === userId };
+        });
+        acknowledge({ ok: true, entries });
+      } catch (error) {
+        report(error);
+        acknowledge({ ok: false, error: unavailable });
+      }
+    });
+
+    socket.on("saved-room-action", async (payload, acknowledge) => {
+      if (typeof acknowledge !== "function") return;
+      const reject = (error) => acknowledge({ ok: false, error });
+      if (limitManagement(userId)) return reject("Try again shortly.");
+      const { code, id, action, name, retention } = payload || {};
+      if (!savedRooms) return reject(unavailable);
+      if (!isValidRoomId(code) || !code.startsWith("S") || typeof id !== "string" ||
+        !/^[a-f0-9-]{36}$/.test(id) || !["update", "delete"].includes(action) ||
+        (action === "update" && (typeof name !== "string" || name.length > 64 || !retentions.has(retention)))) {
+        return reject("Invalid room settings.");
+      }
+      try {
+        await serialize(code, async () => {
+          const record = await savedRooms.read(code);
+          if (!record || record.id !== id || record.owner_id !== userId || !socket.connected) {
+            return reject("Room unavailable or access denied.");
+          }
+          const room = rooms[code];
+          if (action === "delete" || retention === 0) {
+            if (!await savedRooms.remove(record.id, userId)) return reject("Room unavailable.");
+            for (const job of dirty) if (job.id === record.id) dirty.delete(job);
+            if (room) {
+              room.saved = null;
+              if (action === "delete") {
+                for (const id of Object.keys(room.users)) {
+                  const tab = io.sockets.sockets.get(id);
+                  if (!tab) continue;
+                  handleLeave(tab, code);
+                  tab.emit("room-removed", { roomId: code, generation: room.generation, message: "The owner deleted this room." });
+                }
+              }
+            }
+          } else {
+            if (room?.saved) await checkpoint(code, room);
+            if (!await savedRooms.update(record.id, userId, name.trim(), retention)) return reject("Room unavailable.");
+            if (room?.saved) room.saved.retention_seconds = retention;
+          }
+          acknowledge({ ok: true });
+        });
+      } catch (error) {
+        report(error);
+        reject(unavailable);
+      }
     });
 
     socket.on("leave-room", (payload) => {
-      const { roomId } = payload || {};
+      const { roomId, generation } = payload || {};
       if (!isValidRoomId(roomId)) return;
       const room = rooms[roomId];
+      if (roomId.startsWith("S") && room?.generation !== generation) return;
+      request++;
       if (room?.recovery.has(userId)) {
         forgetRecovery(room, userId);
         queueReadiness(io, roomId, room);
@@ -274,7 +522,7 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }, { ice = par
     });
   }
 
-  return { rooms, registerRoomHandlers, leaveAllRooms };
+  return { rooms, registerRoomHandlers, leaveAllRooms, stopMaintenance: () => clearInterval(maintenanceTimer) };
 }
 
 module.exports = { createRoomManager };

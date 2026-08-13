@@ -21,13 +21,16 @@ function updateMediaMatches(io, roomId, room, changedId) {
     room.mediaHost = Object.keys(room.users).find((id) => room.users[id] === room.hostUserId && room.media.has(id));
   }
   const host = room.media.get(room.mediaHost);
-  if (host?.duration && (room.movie?.sample !== host.sample || Math.abs(room.movie.duration - host.duration) > 2)) {
+  const expected = room.restoredMovie;
+  const wrongFile = expected && host && (expected.sample !== host.sample || Math.abs(expected.duration - host.duration) > 2);
+  if (!wrongFile && host?.duration && (room.movie?.sample !== host.sample || Math.abs(room.movie.duration - host.duration) > 2)) {
     room.movie = { id: randomUUID(), sample: host.sample, duration: host.duration };
+    room.checkpoint?.(roomId);
   }
   const { hostEpoch } = room.state;
   const sequence = ++room.mediaSequence;
   function send(media, id) {
-    const result = compare(media, host);
+    const result = wrongFile && host.duration ? "incompatible" : compare(media, host);
     const mediaId = host?.duration && media.duration && (result === "reference" || result === "match") ? room.movie.id : null;
     const timeLimit = mediaId ? Math.min(host.duration, media.duration) : null;
     if (media.result === result && media.hostEpoch === hostEpoch && media.mediaId === mediaId && media.timeLimit === timeLimit) return;

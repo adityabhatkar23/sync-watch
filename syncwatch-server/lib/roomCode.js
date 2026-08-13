@@ -1,12 +1,12 @@
 const { randomInt } = require("crypto");
 
-function generateRoomCode(rooms, length = 6) {
+function generateRoomCode(rooms, length = 6, saved = false) {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const ephemeral = chars.replace("S", "");
   let code;
   do {
-    code = Array.from({ length }, () =>
-      chars.charAt(randomInt(chars.length))
-    ).join("");
+    code = (saved ? "S" : ephemeral.charAt(randomInt(ephemeral.length))) +
+      Array.from({ length: length - 1 }, () => chars.charAt(randomInt(chars.length))).join("");
   } while (rooms[code]);
   return code;
 }

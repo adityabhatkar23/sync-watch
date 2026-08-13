@@ -40,16 +40,23 @@ function validateMediaSource(source) {
 function applyMediaSource(io, roomId, room, source, commandSocketId = null) {
   const now = serverNow();
   const revision = room.mediaSource.revision + 1;
+  const previous = room.mediaSource.source;
+  const resume = room.restored && previous.kind === source.kind && (previous.unavailable ||
+    (source.kind === "peer" && !previous.session && previous.name === source.name && previous.size === source.size));
   room.mediaSource = { revision, source, updatedAt: now };
   room.peer = source.kind === "peer" ? { session: source.session, provider: commandSocketId, viewer: null } : null;
   room.media.clear();
   room.mediaHost = undefined;
   room.movie = null;
+  room.restoredMovie = null;
+  room.restored = !!resume;
   room.sourceMedia.clear();
   room.state.sourceRevision = revision;
-  room.state.currentTime = 0;
+  if (!resume) {
+    room.state.currentTime = 0;
+    room.state.playbackRate = 1;
+  }
   room.state.isPlaying = false;
-  room.state.playbackRate = 1;
   room.state.updatedAt = now;
   room.state.revision++;
   io.to(roomId).emit("media-source", {
@@ -67,6 +74,7 @@ function applyMediaSource(io, roomId, room, source, commandSocketId = null) {
     commandSequence: room.commandSequences?.[commandSocketId],
   });
   queueReadiness(io, roomId, room);
+  room.checkpoint?.(roomId);
 }
 
 function registerMediaSourceHandler(socket, rooms, io) {
