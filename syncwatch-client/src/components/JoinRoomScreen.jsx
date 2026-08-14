@@ -29,10 +29,14 @@ export const JoinRoomScreen = ({ roomId, setRoomId, onJoin, onCreate, requestSav
   const [retainUrls, setRetainUrls] = useState(false);
   const [entries, setEntries] = useState([]);
   const [error, setError] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState(null);
-  const [deleting, setDeleting] = useState(null);
   const options = useRef(null);
+  const editor = useRef(null);
   const confirm = useRef(null);
+  const recentTitle = useRef(null);
+  const savedEntry = entries.find(entry => entry.code === editing?.code) ?? editing;
   const reload = useCallback(async () => {
     try {
       const result = await requestSavedRooms("saved-rooms");
@@ -50,15 +54,24 @@ export const JoinRoomScreen = ({ roomId, setRoomId, onJoin, onCreate, requestSav
   }, [reload]);
 
   async function manage(payload) {
+    setSaving(true);
+    setActionError("");
     try {
       const result = await requestSavedRooms("saved-room-action", payload);
-      if (!result.ok) return setError(result.error);
-      setEditing(null);
-      setDeleting(null);
+      if (!result.ok) return setActionError(result.error);
+      if (confirm.current.open) confirm.current.close();
+      editor.current.close();
+      if (payload.action === "delete" || payload.retention === 0) recentTitle.current.focus();
       await reload();
     } catch {
-      setError("Could not update the saved room.");
+      setActionError("Could not update the saved room.");
+    } finally {
+      setSaving(false);
     }
+  }
+
+  function preventDismissWhileSaving(event) {
+    if (saving) event.preventDefault();
   }
 
   const handleJoin = (event) => {
@@ -135,56 +148,66 @@ export const JoinRoomScreen = ({ roomId, setRoomId, onJoin, onCreate, requestSav
           </div>
         </form>
         <section className="join-counter recent-rooms" aria-labelledby="recent-title">
-          <h3 id="recent-title">Recent rooms</h3>
+          <h3 id="recent-title" ref={recentTitle} tabIndex={-1}>Recent rooms</h3>
           {error && <p role="status">{error}</p>}
           {!error && !entries.length && <p>No saved rooms yet.</p>}
           {entries.map((entry) => (
             <article key={entry.code}>
-              <strong>{entry.name || entry.code}</strong>
-              <p>{[sourceKindLabels[entry.kind], entry.title,
-                position(entry.currentTime),
-                entry.active ? "Active" : `Dormant · ${remaining(entry.expiresAt)}`].filter(Boolean).join(" · ")}</p>
-              <div className="recent-actions">
-                <button type="button" onClick={() => onJoin(entry.code)}>Rejoin</button>
-                <button type="button" onClick={() => navigator.clipboard.writeText(`${window.location.origin}?room=${entry.code}`)
-                  .catch(() => setError("Could not copy the invitation link."))}>Copy invitation</button>
-                {entry.owner && <>
-                  <button type="button" onClick={() => setEditing(entry)}>Manage</button>
-                  <button type="button" onClick={() => { setDeleting(entry); confirm.current.showModal(); }}>Delete</button>
-                </>}
+              <div>
+                <strong>{entry.name || entry.code}</strong>
+                <p>{[sourceKindLabels[entry.kind], entry.title,
+                  position(entry.currentTime),
+                  entry.active ? "Active" : `Dormant · ${remaining(entry.expiresAt)}`].filter(Boolean).join(" · ")}</p>
               </div>
-              {editing?.code === entry.code && <form onSubmit={(event) => {
-                event.preventDefault();
-                if (!entry.active && !editing.retention) {
-                  setDeleting(entry);
-                  confirm.current.showModal();
-                  return;
-                }
-                void manage({ code: entry.code, id: entry.id, action: "update", name: editing.name, retention: editing.retention });
-              }}>
-                <label>Room name<input value={editing.name} maxLength={64}
-                  onChange={(event) => setEditing({ ...editing, name: event.target.value })} /></label>
-                <label>Retention<RetentionSelect value={editing.retention}
-                  onChange={(seconds) => setEditing({ ...editing, retention: seconds })} /></label>
-                <div className="recent-actions">
-                  <button type="submit">Save changes</button>
-                  <button type="button" onClick={() => setEditing(null)}>Cancel</button>
-                </div>
-              </form>}
+              <div className="recent-actions">
+                <button className="recent-rejoin" type="button" onClick={() => onJoin(entry.code)}>Rejoin</button>
+                <button className="quiet" type="button" onClick={() => navigator.clipboard.writeText(`${window.location.origin}?room=${entry.code}`)
+                  .catch(() => setError("Could not copy the invitation link."))}>Copy invitation</button>
+                {entry.owner && <button className="quiet" type="button" aria-haspopup="dialog" onClick={() => {
+                  setActionError("");
+                  setEditing(entry);
+                  editor.current.showModal();
+                }}>Manage</button>}
+              </div>
             </article>
           ))}
         </section>
-        <dialog ref={confirm} className="join-counter saved-room-dialog" aria-labelledby="delete-room-title">
-          <form method="dialog" onSubmit={(event) => {
-            if (event.nativeEvent.submitter?.value === "delete" && deleting) {
-              void manage({ code: deleting.code, id: deleting.id, action: "delete" });
+        <dialog ref={editor} className="join-counter lobby-dialog" aria-labelledby="manage-room-title" onCancel={preventDismissWhileSaving}>
+          <form className="lobby-dialog-form" onSubmit={(event) => {
+            event.preventDefault();
+            if (!editing || saving) return;
+            const { code, id, name, retention } = editing;
+            if (!savedEntry.active && retention === 0) {
+              confirm.current.showModal();
+              return;
             }
+            void manage({ code, id, name, retention, action: "update" });
+          }}>
+            <h3 id="manage-room-title">Manage saved room</h3>
+            <label>Room name<input value={editing?.name ?? ""} maxLength={64}
+              onChange={(event) => setEditing({ ...editing, name: event.target.value })} /></label>
+            <label>Retention<RetentionSelect value={editing?.retention ?? 0}
+              onChange={(seconds) => setEditing({ ...editing, retention: seconds })} /></label>
+            {actionError && <p role="alert">{actionError}</p>}
+            <div className="dialog-actions">
+              <button type="button" disabled={saving} aria-haspopup="dialog" onClick={() => confirm.current.showModal()}>Delete room</button>
+              <button type="button" disabled={saving} onClick={() => editor.current.close()}>Cancel</button>
+              <SteppedButton type="submit" disabled={saving}>Save changes</SteppedButton>
+            </div>
+          </form>
+        </dialog>
+        <dialog ref={confirm} className="join-counter lobby-dialog" aria-labelledby="delete-room-title"
+          aria-describedby="delete-room-description" onCancel={preventDismissWhileSaving}>
+          <form className="lobby-dialog-form" onSubmit={(event) => {
+            event.preventDefault();
+            if (editing && !saving) void manage({ code: editing.code, id: editing.id, action: "delete" });
           }}>
             <h3 id="delete-room-title">Permanently delete this room?</h3>
-            <p>{deleting?.name || deleting?.code} will no longer be available.</p>
-            <div className="recent-actions">
-              <button value="cancel">Cancel</button>
-              <button value="delete">Delete room</button>
+            <p id="delete-room-description">{savedEntry?.name || savedEntry?.code} will no longer be available.</p>
+            {actionError && <p role="alert">{actionError}</p>}
+            <div className="dialog-actions">
+              <button type="button" disabled={saving} onClick={() => confirm.current.close()}>Cancel</button>
+              <SteppedButton type="submit" disabled={saving}>Delete room</SteppedButton>
             </div>
           </form>
         </dialog>

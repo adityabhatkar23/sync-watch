@@ -182,17 +182,16 @@
 .ticket-privacy label{display:flex;align-items:center;gap:8px;min-height:32px;cursor:pointer}
 .sw .ticket-privacy input{flex:none;width:16px;height:16px;min-height:0;padding:0;accent-color:var(--t-accent)}
 .sw .ticket-privacy input:focus-visible{outline-offset:2px}
-.recent-rooms article{min-width:0;overflow-wrap:anywhere;border-top:1px solid var(--t-edge);padding-top:12px}
-.recent-rooms p,.saved-room-dialog p{font-size:13px;margin:8px 0}
-.recent-actions{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
-.recent-rooms input,.recent-rooms select{max-width:100%;min-width:0;font:inherit}
+.recent-rooms article{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px 16px;overflow-wrap:anywhere;border-top:1px solid var(--t-edge);padding-top:10px}
+.recent-rooms p{font-size:13px;margin:4px 0 0}
+.recent-actions{display:flex;flex-wrap:wrap;gap:6px}
+.sw .recent-actions .quiet{--key-fill:var(--t-bg);--key-edge:var(--t-edge);font-size:13px}
+.sw .recent-rejoin{--key-fill:var(--t-panel);--key-edge:var(--t-accent);font-weight:600}
 .sw .ticket-lobby :is(input:not([type=checkbox]),select,option){color:var(--t-text);background:var(--t-bg);border-color:var(--t-edge)}
 .sw .ticket-lobby :is(input,select):disabled{color:var(--t-accent)}
 .sw .ticket-lobby input::placeholder{color:var(--t-accent);opacity:1}
 .sw .ticket-lobby input::selection{color:var(--t-bg);background:var(--t-accent)}
 .sw .ticket-lobby input:is(:autofill,:-webkit-autofill){-webkit-text-fill-color:var(--t-text);box-shadow:inset 0 0 0 100px var(--t-bg)}
-.saved-room-dialog:not([open]){display:none}
-.saved-room-dialog{color:var(--t-text);max-width:min(420px,90vw)}
 .lobby-dialog:not([open]){display:none}
 .lobby-dialog{margin:auto;width:min(420px,calc(100% - 24px));max-height:calc(100dvh - 24px);padding:clamp(16px,4vw,24px);overflow:auto;color:var(--t-text)}
 .lobby-dialog::backdrop{background:var(--t-bg);opacity:.8}
@@ -206,6 +205,9 @@
 .join-controls .auth-input{flex:1;min-width:0}
 .sw .join-controls input{border:0;min-height:42px;background:#1a141a;color:var(--t-text)}
 .sw .join-controls button{--key-fill:#302330;--key-edge:var(--t-accent);color:var(--t-text);white-space:nowrap;padding-inline:16px}
+@media(max-width:640px){
+  .recent-rooms article{grid-template-columns:1fr}
+}
 @media(max-width:520px){
   .ticket-lobby{gap:14px}
   .room-ticket{grid-template-columns:1fr}
