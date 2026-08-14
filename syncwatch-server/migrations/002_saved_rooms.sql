@@ -1,5 +1,3 @@
-BEGIN;
-
 CREATE TABLE IF NOT EXISTS public.saved_rooms (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   code text NOT NULL UNIQUE CHECK (code ~ '^S[A-HJ-NP-Z2-9]{5}$'),
@@ -16,5 +14,3 @@ CREATE TABLE IF NOT EXISTS public.saved_rooms (
 CREATE INDEX IF NOT EXISTS saved_rooms_owner_idx ON public.saved_rooms (owner_id);
 CREATE INDEX IF NOT EXISTS saved_rooms_expiry_idx ON public.saved_rooms (expires_at);
 CREATE INDEX IF NOT EXISTS saved_rooms_visitors_idx ON public.saved_rooms USING gin (visitors);
-
-COMMIT;
