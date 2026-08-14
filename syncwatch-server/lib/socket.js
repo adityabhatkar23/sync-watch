@@ -12,7 +12,6 @@ function createSocketServer(server, { config, session, limits, pool }) {
   const io = new Server(server, {
     maxHttpBufferSize: 32 * 1024,
     cors: { origin: clientOrigin, credentials: true },
-    allowRequest: (req, callback) => callback(null, req.headers.origin === clientOrigin),
   });
   const { socketAuthMiddleware } = createAuthMiddleware(session);
   io.engine.use(requireSocketOrigin(clientOrigin));

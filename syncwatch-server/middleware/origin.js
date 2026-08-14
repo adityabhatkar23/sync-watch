@@ -10,9 +10,20 @@ function requireHttpOrigin(clientOrigin) {
 }
 
 function requireSocketOrigin(clientOrigin) {
+  const clientHost = new URL(clientOrigin).host;
   return (req, res, next) => {
-    if (req.headers.origin !== clientOrigin) return next(new Error("Origin not allowed"));
-    next();
+    const { headers } = req;
+    if (headers.origin === clientOrigin) return next();
+    if (
+      headers.origin === undefined &&
+      req.method === "GET" && req._query.transport === "polling" &&
+      headers.upgrade === undefined &&
+      headers.host === clientHost &&
+      headers["sec-fetch-site"] === "same-origin" &&
+      headers["sec-fetch-mode"] === "cors" &&
+      headers["sec-fetch-dest"] === "empty"
+    ) return next();
+    return next(new Error("Origin not allowed"));
   };
 }
 
