@@ -180,6 +180,11 @@
 .recent-rooms p,.saved-room-dialog p{font-size:13px;margin:8px 0}
 .recent-actions{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
 .recent-rooms input,.recent-rooms select,.ticket-face input:not([type=checkbox]),.ticket-face select{max-width:100%;min-width:0;font:inherit}
+.sw .ticket-lobby :is(input:not([type=checkbox]),select,option){color:var(--t-text);background:var(--t-bg);border-color:var(--t-edge)}
+.sw .ticket-lobby :is(input,select):disabled{color:var(--t-accent)}
+.sw .ticket-lobby input::placeholder{color:var(--t-accent);opacity:1}
+.sw .ticket-lobby input::selection{color:var(--t-bg);background:var(--t-accent)}
+.sw .ticket-lobby input:is(:autofill,:-webkit-autofill){-webkit-text-fill-color:var(--t-text);box-shadow:inset 0 0 0 100px var(--t-bg)}
 .saved-room-dialog:not([open]){display:none}
 .saved-room-dialog{color:var(--t-text);max-width:min(420px,90vw)}
 .join-controls{display:flex;gap:12px;align-items:stretch}
