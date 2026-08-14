@@ -1,6 +1,7 @@
 const { Router } = require("express");
 const bcrypt = require("bcryptjs");
 const { createAuthMiddleware } = require("../middleware/auth");
+const { reportDatabaseError } = require("../lib/db");
 
 function createAuthRouter({ pool, session, cookieOptions, disconnectSession }) {
   const router = Router();
@@ -53,7 +54,7 @@ function createAuthRouter({ pool, session, cookieOptions, disconnectSession }) {
       if (err.code === "23505") {
         return res.status(409).json({ message: "Email already in use" });
       }
-      console.error("[register]", err);
+      reportDatabaseError("register", err);
       return res.status(500).json({ message: "Server error" });
     }
   });
@@ -85,7 +86,7 @@ function createAuthRouter({ pool, session, cookieOptions, disconnectSession }) {
       res.cookie("token", session.createToken(user), { ...cookieOptions, maxAge: 7 * 24 * 60 * 60 * 1000 });
       return res.json({ user: { id: user.id, email: user.email, username: user.username } });
     } catch (err) {
-      console.error("[login]", err);
+      reportDatabaseError("login", err);
       return res.status(500).json({ message: "Server error" });
     }
   });

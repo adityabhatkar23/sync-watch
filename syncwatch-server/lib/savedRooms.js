@@ -5,6 +5,7 @@ function createSavedRooms(pool) {
   return {
     async create(code, owner, name, retention, snapshot) {
       const connection = await pool.connect();
+      let rollbackError;
       try {
         await connection.query("BEGIN");
         await connection.query("SELECT id FROM public.users WHERE id = $1 FOR UPDATE", [owner]);
@@ -16,10 +17,14 @@ function createSavedRooms(pool) {
         await connection.query("COMMIT");
         return rows[0];
       } catch (error) {
-        await connection.query("ROLLBACK");
+        try {
+          await connection.query("ROLLBACK");
+        } catch (failure) {
+          rollbackError = failure;
+        }
         throw error;
       } finally {
-        connection.release();
+        connection.release(rollbackError);
       }
     },
     async read(code) {
@@ -38,7 +43,11 @@ function createSavedRooms(pool) {
         UPDATE public.saved_rooms SET snapshot = $2, visitors = $3, checkpoint_at = now(),
           last_activity_at = $4::timestamptz, expires_at = $4::timestamptz + retention_seconds * interval '1 second'
         WHERE id = $1 AND ${live}`, [id, snapshot, visitors, departedAt]);
-      if (!result.rowCount) throw new Error("Saved room expired before checkpoint");
+      if (!result.rowCount) {
+        const error = new Error("Saved room expired before checkpoint");
+        error.code = "SAVED_ROOM_EXPIRED";
+        throw error;
+      }
     },
     async update(id, owner, name, retention) {
       const { rowCount } = await pool.query(`

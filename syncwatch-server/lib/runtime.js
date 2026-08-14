@@ -1,13 +1,13 @@
 const http = require("http");
 const { createApp } = require("../app");
-const { createPool } = require("./db");
+const { createPool, reportDatabaseError } = require("./db");
 const { createSessionManager } = require("./session");
 const { createRateLimits } = require("./rateLimit");
 const { createSocketServer } = require("./socket");
 
 function createRuntime(config) {
-  const pool = createPool({ connectionTimeoutMillis: 2500, statement_timeout: 2500, ...config.database });
-  pool.on("error", (error) => console.error("[database]", error.code || error.message));
+  const pool = createPool(config.database);
+  pool.on("error", (error) => reportDatabaseError("database", error));
   const session = createSessionManager(config.jwtSecret);
   const limits = createRateLimits();
   const app = createApp({

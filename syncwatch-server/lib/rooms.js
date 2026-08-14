@@ -11,6 +11,7 @@ const { registerVoiceHandlers, leaveVoice } = require("./voice");
 const { parseIceConfig } = require("./ice");
 const { registerMediaSourceHandler } = require("./mediaSource");
 const { retentions } = require("./savedRooms");
+const { reportDatabaseError } = require("./db");
 
 const maxAccounts = 32;
 const maxTabsPerAccount = 4;
@@ -24,6 +25,10 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }, { ice = par
   const dirty = new Set();
   const unavailable = "Saved rooms are temporarily unavailable.";
   let maintenanceTimer;
+  const maintenanceInterval = 15000;
+  let backgroundRunning = false;
+  let retryAt = 0;
+  let retryDelay = maintenanceInterval;
 
   function serialize(code, operation) {
     const result = (pending.get(code) || Promise.resolve()).catch(() => {}).then(operation);
@@ -58,44 +63,61 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }, { ice = par
   }
 
   function report(error) {
-    console.error("[saved-rooms]", error.code || error.message);
+    reportDatabaseError("saved-rooms", error);
+  }
+
+  async function runBackground(operation) {
+    if (backgroundRunning || Date.now() < retryAt) return;
+    backgroundRunning = true;
+    try {
+      await operation();
+      retryDelay = maintenanceInterval;
+    } catch (error) {
+      retryDelay = Math.min(2 * retryDelay, 120000);
+      retryAt = Date.now() + retryDelay;
+      report(error);
+    } finally {
+      backgroundRunning = false;
+    }
+  }
+
+  async function checkpointIfLive(operation) {
+    try {
+      await operation();
+    } catch (error) {
+      if (error.code !== "SAVED_ROOM_EXPIRED") throw error;
+    }
   }
 
   function queueCheckpoint(code, room) {
     if (!room.saved || room.checkpointTimer) return;
     room.checkpointTimer = setTimeout(() => {
       room.checkpointTimer = null;
-      serialize(code, () => rooms[code] === room && room.saved && checkpoint(code, room)).catch(report);
+      void runBackground(() => serialize(code, () => rooms[code] === room && room.saved &&
+        checkpointIfLive(() => checkpoint(code, room))));
     }, 1000);
     room.checkpointTimer.unref();
   }
 
   if (savedRooms) {
-    let running = false;
-    maintenanceTimer = setInterval(async () => {
-      if (running) return;
-      running = true;
-      try {
+    maintenanceTimer = setInterval(() => {
+      void runBackground(async () => {
         for (const [code, room] of Object.entries(rooms)) {
-          if (room.saved) await serialize(code, () => rooms[code] === room && room.saved && checkpoint(code, room)).catch(report);
+          if (room.saved) await serialize(code, () => rooms[code] === room && room.saved &&
+            checkpointIfLive(() => checkpoint(code, room)));
         }
         for (const job of dirty) {
           await serialize(job.code, async () => {
             if (!dirty.has(job)) return;
-            await savedRooms.checkpoint(job.id, job.state, job.visitors, job.at);
+            if (job.expiresAt > Date.now()) {
+              await checkpointIfLive(() => savedRooms.checkpoint(job.id, job.state, job.visitors, job.at));
+            }
             dirty.delete(job);
-          }).catch((error) => {
-            if (job.expiresAt <= Date.now()) dirty.delete(job);
-            report(error);
           });
         }
         await savedRooms.cleanup();
-      } catch (error) {
-        report(error);
-      } finally {
-        running = false;
-      }
-    }, 15000);
+      });
+    }, maintenanceInterval);
     maintenanceTimer.unref();
   }
 
@@ -155,13 +177,16 @@ function createRoomManager(io, { limitRoomCreation, limitRoomJoin }, { ice = par
         const job = { code: roomId, id: room.saved.id, state: snapshot(roomId, room),
           visitors: [...room.visitors], at, expiresAt: +at + room.saved.retention_seconds * 1000 };
         dirty.add(job);
-        serialize(roomId, async () => {
-          await savedRooms.checkpoint(job.id, job.state, job.visitors, at);
-          dirty.delete(job);
-        }).catch((error) => {
-          report(error);
-          socket.emit("saved-room-error", { message: "Room progress could not be saved. The server will retry." });
-        });
+        void runBackground(() => serialize(roomId, async () => {
+          if (!dirty.has(job)) return;
+          try {
+            await checkpointIfLive(() => savedRooms.checkpoint(job.id, job.state, job.visitors, at));
+            dirty.delete(job);
+          } catch (error) {
+            socket.emit("saved-room-error", { message: "Room progress could not be saved. The server will retry." });
+            throw error;
+          }
+        }));
       }
       console.log(`[room-deleted] ${roomId} — empty`);
       return;
