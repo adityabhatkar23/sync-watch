@@ -4,9 +4,9 @@ import { sourceKindLabels } from "../lib/mediaSources";
 
 const durations = [[0, "Close immediately"], [3600, "1 hour"], [86400, "24 hours"], [604800, "7 days"]];
 
-function RetentionSelect({ value, onChange }) {
-  return <select value={value} onChange={(event) => onChange(Number(event.target.value))}>
-    {durations.map(([seconds, label]) => <option key={seconds} value={seconds}>{label}</option>)}
+function RetentionSelect({ value, onChange, zeroLabel = durations[0][1], ...props }) {
+  return <select {...props} value={value} onChange={(event) => onChange(Number(event.target.value))}>
+    {durations.map(([seconds, label]) => <option key={seconds} value={seconds}>{seconds === 0 ? zeroLabel : label}</option>)}
   </select>;
 }
 
@@ -25,8 +25,7 @@ function position(time = 0) {
 
 export const JoinRoomScreen = ({ roomId, setRoomId, onJoin, onCreate, requestSavedRooms }) => {
   const [name, setName] = useState("");
-  const [keep, setKeep] = useState(false);
-  const [retention, setRetention] = useState(86400);
+  const [retention, setRetention] = useState(0);
   const [retainUrls, setRetainUrls] = useState(false);
   const [entries, setEntries] = useState([]);
   const [error, setError] = useState("");
@@ -71,25 +70,42 @@ export const JoinRoomScreen = ({ roomId, setRoomId, onJoin, onCreate, requestSav
       <Logo className="lobby-logo" />
       <section className="ticket-lobby" aria-labelledby="lobby-title">
         <h2 id="lobby-title">Room lobby</h2>
-        <article className="room-ticket">
+        <form className="room-ticket" aria-labelledby="create-room-title" onSubmit={(event) => {
+          event.preventDefault();
+          onCreate({ name, retention, retainUrls: retention > 0 && retainUrls });
+        }}>
           <div className="ticket-face">
-            <h3>Host a watch party</h3>
-            <p>Create a room and share its code with your friends.</p>
-            <label><input type="checkbox" checked={keep} onChange={(event) => setKeep(event.target.checked)} /> Save the room when everyone leaves</label>
-            {keep && <>
-              <label>Room name (optional)<input value={name} maxLength={64} onChange={(event) => setName(event.target.value)} /></label>
-              <label>Retention<RetentionSelect value={retention} onChange={setRetention} /></label>
-              {!!retention && <label><input type="checkbox" checked={retainUrls}
-                onChange={(event) => setRetainUrls(event.target.checked)} /> Remember public HTTPS media links without query parameters</label>}
-            </>}
+            <header>
+              <h3 id="create-room-title">Host a watch party</h3>
+              <p>Share the room code with your friends.</p>
+            </header>
+            <div className="ticket-field">
+              <label htmlFor="create-room-name">Room name (optional)</label>
+              <input id="create-room-name" name="roomName" value={name} maxLength={64}
+                aria-describedby={retention === 0 ? "create-room-name-hint" : undefined}
+                onChange={(event) => setName(event.target.value)} />
+              {retention === 0 && <p id="create-room-name-hint">Choose a saved lifetime to use a room name.</p>}
+            </div>
+            <div className="ticket-field">
+              <label htmlFor="create-room-lifetime">Room lifetime</label>
+              <RetentionSelect id="create-room-lifetime" value={retention} onChange={setRetention}
+                zeroLabel="Until everyone leaves" aria-describedby={retention > 0 ? "create-room-lifetime-hint" : undefined} />
+              {retention > 0 && <p id="create-room-lifetime-hint">The room stays available for this long after everyone leaves.</p>}
+            </div>
+            {retention > 0 && <div className="ticket-privacy">
+              <label>
+                <input type="checkbox" checked={retainUrls} aria-describedby="create-room-links-hint"
+                  onChange={(event) => setRetainUrls(event.target.checked)} />
+                Remember media links
+              </label>
+              <p id="create-room-links-hint">Only public HTTPS links without a query string are saved.</p>
+            </div>}
           </div>
           <div className="ticket-end">
-            <span>Room code</span>
-            <strong className="mono ticket-code">AUTO</strong>
             <span className="ticket-perfprint" aria-hidden="true" />
-            <SteppedButton type="button" onClick={() => onCreate({ name, retention: keep ? retention : 0, retainUrls })}>Create room</SteppedButton>
+            <SteppedButton type="submit">Create room</SteppedButton>
           </div>
-        </article>
+        </form>
         <form className="join-counter" onSubmit={handleJoin}>
           <h3>Join a room</h3>
           <label htmlFor="room-entry">Room code</label>
